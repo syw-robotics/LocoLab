@@ -23,7 +23,7 @@ def main(*, add_arguments=None, configure=None):
     import os
     import sys
 
-    from locolab.utils.mdp_backend import add_mdp_backend_arg, apply_mdp_backend
+    from locolab.utils.mdp2.backend import add_mdp_backend_arg, apply_mdp_backend
     from locolab.utils.startup import (
         PLAY_NUM_STAGES,
         add_motion_file_arg,
@@ -156,7 +156,7 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, screen):
     import time
 
     import torch
-    from locolab.utils.mdp_backend import make_mdp_env
+    from locolab.utils.mdp2.backend import make_mdp_env
     from locolab.utils.viewer import open_play_viewer
     from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 

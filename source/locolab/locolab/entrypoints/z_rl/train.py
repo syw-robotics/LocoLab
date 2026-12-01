@@ -19,7 +19,7 @@ def main(*, add_arguments=None, configure=None):
     import argparse
     import sys
 
-    from locolab.utils.mdp_backend import add_mdp_backend_arg, apply_mdp_backend
+    from locolab.utils.mdp2.backend import add_mdp_backend_arg, apply_mdp_backend
     from locolab.utils.remote_checkpoint import download_remote_checkpoint
     from locolab.utils.startup import (
         TRAIN_NUM_STAGES,
@@ -207,7 +207,7 @@ def _train(args_cli, env_cfg, agent_cfg, log_dir, resume_path, screen):
     import os
     import time
 
-    from locolab.utils.mdp_backend import make_mdp_env, wrap_z_rl_env
+    from locolab.utils.mdp2.backend import make_mdp_env, wrap_z_rl_env
     from z_rl.runners import DistillationRunner, OnPolicyRunner
     from z_rl.runners.model_based_runner import ModelBasedRunner
 

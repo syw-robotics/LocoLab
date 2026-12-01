@@ -9,7 +9,7 @@
 """Load qpos motion clips and resample them to the control rate.
 
 Converted Lafan clips store root position, a wxyz root quaternion, and hinge
-joints. Body poses are filled later from the simulated robot.
+joints. Forward kinematics supplies the body poses after loading.
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ class MotionLoader:
         self.time_step_total = int(self.joint_pos.shape[0])
         self._set_clips([str(path)], [self.time_step_total])
 
-        # qpos clips omit body trajectories; the simulator supplies them after loading.
+        # qpos clips omit body trajectories; the caller attaches them after loading.
         self.body_pos_w: torch.Tensor | None = None
         self.body_quat_w: torch.Tensor | None = None
         self.body_lin_vel_w: torch.Tensor | None = None

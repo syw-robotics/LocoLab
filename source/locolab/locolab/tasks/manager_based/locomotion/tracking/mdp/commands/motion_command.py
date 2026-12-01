@@ -12,7 +12,7 @@ Reset samples a reference frame across the configured clips and writes that
 state into the robot. Each environment advances within its selected clip.
 
 Reading order: initialization, reference/robot state views, command lifecycle,
-sampling, simulator state writes, and initialization-time body kinematics.
+sampling, simulator state writes, and initialization-time reference kinematics.
 """
 
 from __future__ import annotations
@@ -402,43 +402,13 @@ class MotionCommand(CommandTerm):
         )
 
     def _precompute_body_poses(self) -> None:
-        """Precompute body trajectories once, using simulator forward kinematics.
+        """Evaluate reference link poses from the robot's MJCF and differentiate each clip separately."""
+        from locolab.utils.motion.kinematics import Kinematics
+        from locolab.utils.viewer.assets import robot_mjcf_path
 
-        Temporarily use parallel environments to evaluate different clip frames;
-        stored positions exclude scene origins so every environment can reuse them.
-        """
-        frames = self.motion.time_step_total
-        body_pos = torch.empty(frames, self.num_bodies, 3, device=self.device)
-        body_quat = torch.empty(frames, self.num_bodies, 4, device=self.device)
-        origins = self._env.scene.env_origins
-        batch_size = self.num_envs
-        # One batch evaluates up to num_envs frames without advancing simulation time.
-        for start in range(0, frames, batch_size):
-            stop = min(start + batch_size, frames)
-            count = stop - start
-            env_ids = torch.arange(count, dtype=torch.int32, device=self.device)
-            root_pose = torch.cat((self.motion.root_pos[start:stop] + origins[:count], self.motion.root_quat[start:stop]), dim=-1)
-            root_vel = torch.cat((self.motion.root_lin_vel[start:stop], self.motion.root_ang_vel[start:stop]), dim=-1)
-            self.robot.write_root_pose_to_sim_index(root_pose=root_pose, env_ids=env_ids, skip_forward=True)
-            self.robot.write_root_velocity_to_sim_index(root_velocity=root_vel, env_ids=env_ids, skip_forward=True)
-            # Invalidate pose caches for each batch before reading link transforms.
-            self.robot.write_joint_position_to_sim_index(
-                position=self.motion.joint_pos[start:stop],
-                joint_ids=self._joint_ids,
-                env_ids=env_ids,
-                skip_forward=False,
-            )
-            self.robot.write_joint_velocity_to_sim_index(
-                velocity=self.motion.joint_vel[start:stop],
-                joint_ids=self._joint_ids,
-                env_ids=env_ids,
-                skip_forward=False,
-            )
-            self._env.sim.forward()
-            body_pos[start:stop] = self.robot.data.body_link_pos_w.torch[:count, self.body_ids] - origins[:count, None, :]
-            body_quat[start:stop] = self.robot.data.body_link_quat_w.torch[:count, self.body_ids]
-
-        self.motion.set_body_poses(body_pos, body_quat)
+        model_path = robot_mjcf_path(self.robot.cfg)
+        kinematics = Kinematics(model_path, self.cfg.joint_names, self.cfg.body_names).to(self.device)
+        self.motion.set_body_poses(*kinematics.motion_poses(self.motion))
 
 
     # -------------------- Debug rendering -------------------- #

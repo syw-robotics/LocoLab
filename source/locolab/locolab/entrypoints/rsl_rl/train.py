@@ -27,7 +27,7 @@ def main(*, add_arguments=None, configure=None):
     import argparse
     import sys
 
-    from locolab.utils.mdp_backend import add_mdp_backend_arg, apply_mdp_backend
+    from locolab.utils.mdp2.backend import add_mdp_backend_arg, apply_mdp_backend
     from locolab.utils.startup import (
         TRAIN_NUM_STAGES,
         add_motion_file_arg,
@@ -197,7 +197,7 @@ def _train(args_cli, env_cfg, agent_cfg, log_dir, resume_path, screen):
     import os
     import time
 
-    from locolab.utils.mdp_backend import make_mdp_env
+    from locolab.utils.mdp2.backend import make_mdp_env
     from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 
     from isaaclab.utils.io import dump_yaml

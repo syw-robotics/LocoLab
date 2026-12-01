@@ -84,10 +84,7 @@ def tracking_deployment_config(env, path: str | Path, clip_actions: float | None
         raise ValueError("Tracking deployment requires a single joint-position action term.")
     action = env.action_manager.get_term(env.action_manager.active_terms[0])
     action = getattr(action, "_term", action)
-    if getattr(env.cfg, "_locolab_warp", False):
-        from isaaclab_experimental.envs.mdp.actions.joint_actions import JointPositionAction
-    else:
-        from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
+    from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
 
     if not issubclass(action.cfg.class_type, JointPositionAction):
         raise ValueError("Tracking deployment requires joint-position actions.")

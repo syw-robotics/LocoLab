@@ -176,7 +176,7 @@ def _summary_fields(args_cli: argparse.Namespace, env_cfg: Any, library: str) ->
     visualizers = [cfg.backend.visualizer_type for cfg in env_cfg.sim.visualizer_cfgs]
     num_envs = getattr(args_cli, "num_envs", None) or env_cfg.scene.num_envs
 
-    return {
+    fields = {
         "Task": args_cli.task,
         "Workflow": _workflow_name(env_cfg),
         "RL library": library,
@@ -186,6 +186,10 @@ def _summary_fields(args_cli: argparse.Namespace, env_cfg: Any, library: str) ->
         "Device": env_cfg.sim.device,
         "Environments": str(num_envs),
     }
+    motion = getattr(getattr(env_cfg, "commands", None), "motion", None)
+    if motion is not None:
+        fields["Dataset"] = str(Path(motion.motion_file).expanduser().resolve())
+    return fields
 
 
 def _workflow_name(env_cfg: Any) -> str:

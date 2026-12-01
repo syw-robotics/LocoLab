@@ -22,7 +22,7 @@ def main(*, add_arguments=None, configure=None, wrap_env=None, export_onnx=None)
     import argparse
     import sys
 
-    from locolab.utils.mdp_backend import add_mdp_backend_arg, apply_mdp_backend
+    from locolab.utils.mdp2.backend import add_mdp_backend_arg, apply_mdp_backend
     from locolab.utils.remote_checkpoint import download_remote_checkpoint
     from locolab.utils.startup import (
         PLAY_NUM_STAGES,
@@ -202,7 +202,7 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, load_cfg, screen, *, wrap_e
     import time
 
     import torch
-    from locolab.utils.mdp_backend import make_mdp_env, wrap_z_rl_env
+    from locolab.utils.mdp2.backend import make_mdp_env, wrap_z_rl_env
     from locolab.utils.viewer import open_play_viewer
     from z_rl.runners import DistillationRunner, OnPolicyRunner
     from z_rl.runners.model_based_runner import ModelBasedRunner

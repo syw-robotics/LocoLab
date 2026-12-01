@@ -1,7 +1,6 @@
 """Export proprioceptive velocity policies for unitree-deploy."""
 
 from pathlib import Path
-import copy
 import re
 
 import onnx
@@ -12,10 +11,7 @@ from .writers.policy_yaml import write_policy_yaml
 
 
 def export_velocity_deployment(env, path: str | Path, clip_actions: float | None = None) -> None:
-    if getattr(env.cfg, "_locolab_warp", False):
-        from isaaclab_experimental.envs.mdp.actions.joint_actions import JointPositionAction
-    else:
-        from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
+    from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
 
     path = Path(path)
     if list(env.action_manager.active_terms) != ["joint_pos"]:
@@ -49,14 +45,6 @@ def export_velocity_deployment(env, path: str | Path, clip_actions: float | None
     obs_dim = 0
     for name, term in zip(env.observation_manager.active_terms["policy"],
                           env.observation_manager._group_obs_term_cfgs["policy"]):
-        if hasattr(term, "_warp_history_length"):
-            # LocoLab Warp folds history, clip, and scale into ObservationHistory.
-            term = copy.copy(term)
-            term.func = term._warp_source
-            term.history_length = term._warp_history_length
-            term.history_newest_first = False  # the Warp history kernel is chronological
-            term.clip = None if term._warp_clip == (-float("inf"), float("inf")) else term._warp_clip
-            term.scale = None if term._warp_scale == 1.0 else term._warp_scale
         func_name = getattr(term.func, "__name__", type(term.func).__name__)
         if func_name not in TERM_TYPES:
             raise ValueError(f"Unsupported velocity observation {name!r} ({func_name}); no deployment equivalent.")

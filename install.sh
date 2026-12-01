@@ -17,7 +17,7 @@ fi
 
 # Check that the supplied path contains the Isaac Lab workspace and core source package.
 if [[ ! -f "$1/pyproject.toml" || ! -d "$1/source/isaaclab" ]]; then
-    echo "Expected an Isaac Lab 3.0 source checkout: $1" >&2
+    echo "Expected an Isaac Lab source checkout: $1" >&2
     exit 1
 fi
 
@@ -31,7 +31,7 @@ fi
 "$VIRTUAL_ENV/bin/python" -c '
 import sys
 if sys.version_info[:2] != (3, 12):
-    sys.exit("Isaac Lab 3.0 requires a Python 3.12 environment.")
+    sys.exit("LocoLab requires a Python 3.12 environment.")
 '
 
 # Locate LocoLab relative to this script, independent of the current working directory.
@@ -45,15 +45,19 @@ if [[ "${3:-}" == "--all" ]]; then
     extras+=(--extra ovrtx --extra isaacsim)
 fi
 
+# Both RSL-RL distributions own rsl_rl/. Remove their overlapping files before
+# 3.1 installs the locked provider, including on retries of a partial upgrade.
+if uv pip show --python "$VIRTUAL_ENV/bin/python" rsl-rl-lib >/dev/null 2>&1; then
+    uv pip uninstall --python "$VIRTUAL_ENV/bin/python" rsl-rl-lib rsl-rl-lib-extras
+fi
+
 # Use Isaac Lab's lockfile without rewriting it, retaining unrelated installed packages.
 uv sync --project "$1" --active --inexact --locked "${extras[@]}"
 
-# Keep the Viser version selected by Isaac Lab's lockfile.
-viser_requirement="$("$VIRTUAL_ENV/bin/python" -c 'from importlib.metadata import version; print("viser==" + version("viser"))')"
-
 # Install the supplied Z-RL checkout, LocoLab, and its extension in editable mode with dependencies.
+# Keep the locked viewer stack, including Isaac Lab's override of Viser's websockets upper bound.
 uv pip install --python "$VIRTUAL_ENV/bin/python" \
-    "$viser_requirement" \
+    --overrides <(uv pip freeze --python "$VIRTUAL_ENV/bin/python" | grep -E '^(viser|websockets)==') \
     'nodeenv>=1.9.1,<2' \
     -e "$2" \
     -e "$repo_root/source/locolab" \

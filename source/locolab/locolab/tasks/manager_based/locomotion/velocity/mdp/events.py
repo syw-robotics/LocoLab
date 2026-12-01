@@ -75,10 +75,15 @@ class apply_assistive_force(ManagerTermBase):
         force = assistive_force_levels(env, env_ids, **self._schedule.params)
         if force == 0.0 and not composer.active:
             return
+        composer.set_forces_and_torques_index(
+            forces=self._vertical_forces(env, force), body_ids=asset_cfg.body_ids, is_global=True
+        )
+
+    def _vertical_forces(self, env, force):
         if not hasattr(self, "_forces"):
             self._forces = torch.zeros((env.num_envs, 1, 3), device=env.device)
         self._forces[:, 0, 2] = force
-        composer.set_forces_and_torques_index(forces=self._forces, body_ids=asset_cfg.body_ids, is_global=True)
+        return self._forces
 
 
 def push_by_setting_velocity(
