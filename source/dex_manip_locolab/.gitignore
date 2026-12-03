@@ -1,0 +1,9 @@
+# The example run ships with the package; other runs stay ignored by the repository's **/logs/* rule.
+!logs/
+logs/*
+!logs/z_rl/
+logs/z_rl/*
+!logs/z_rl/wuji_hand2_cube_reorient/
+logs/z_rl/wuji_hand2_cube_reorient/*
+!logs/z_rl/wuji_hand2_cube_reorient/2026-12-02_06-07-23_newton_mjwarp_reorient_mocappitch_seed1_5090x1/
+!logs/z_rl/wuji_hand2_cube_reorient/2026-12-02_06-07-23_newton_mjwarp_reorient_mocappitch_seed1_5090x1/videos/*

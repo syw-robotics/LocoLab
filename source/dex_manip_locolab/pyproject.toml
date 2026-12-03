@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dex-manip-locolab"
+version = "0.1.0"
+description = "Dexterous manipulation environments on LocoLab"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.10"
+dependencies = ["locolab"]
+
+[project.entry-points."locolab.tasks"]
+dex_manip_locolab = "dex_manip_locolab.tasks"
+
+[tool.setuptools]
+# The package license, and the Apache-2.0 license and NOTICE of the code adapted from wuji-mjlab.
+license-files = ["LICENSE", "licenses/wuji-mjlab/*"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["dex_manip_locolab*"]
+
+[tool.setuptools.package-data]
+dex_manip_locolab = [
+    "assets/robots/wuji/Hand2/LICENSE",
+    "assets/robots/wuji/Hand2/xml/*.xml",
+    "assets/robots/wuji/Hand2/meshes/right/*.STL",
+    "assets/objects/cube/xml/*.xml",
+]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+
+[tool.ruff.lint.isort]
+# Keep the repository's import order: Isaac Lab, then LocoLab and this package.
+known-first-party = ["locolab", "dex_manip_locolab"]
