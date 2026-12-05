@@ -1,6 +1,6 @@
 # URDF / MJCF → USD
 
-`assetx_export_usd_cfg` (`locolab.assets.robots.common`) exports a URDF or MJCF with [assetx](https://github.com/syw-robotics/assetx.git) and returns an Isaac Lab `UsdFileCfg`. locolab installs assetx from that git URL. `uv` must be on `PATH`; Go2 / B2 DAE also need `pycollada` (see the repo README). Fix conversion bugs in assetx.
+`assetx_export_usd_cfg` (`locolab.assets.robots.common`) exports a URDF or MJCF with [assetx](https://github.com/btx0424/assetx.git) and returns an Isaac Lab `UsdFileCfg`. locolab installs assetx from that git URL. `uv` must be on `PATH`; Go2 / B2 DAE also need `pycollada` (see the repo README). Fix conversion bugs in assetx.
 
 ## Call
 

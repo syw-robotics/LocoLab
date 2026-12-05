@@ -21,9 +21,10 @@ from locolab.assets.robots.common import (
     assetx_export_usd_cfg,
 )
 from locolab.assets.robots.unitree.G1.g1_actuators import g1_29dof_actuators
+from locolab.assets.robots.store import robot_directory
 from locolab.utils.symmetry import complete_symmetry_mapping
 
-_G1_DIR = os.path.dirname(os.path.abspath(__file__))
+_G1_DIR = robot_directory("g1")
 
 _G1_XML_DIR = os.path.join(_G1_DIR, "xml")
 _G1_PELVIS_BASE_XML = os.path.join(_G1_XML_DIR, "g1_29dof_pelvis_base.xml")

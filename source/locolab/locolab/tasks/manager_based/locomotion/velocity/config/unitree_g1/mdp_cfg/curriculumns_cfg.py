@@ -6,23 +6,16 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.utils import configclass
 
 import locolab.tasks.manager_based.locomotion.velocity.mdp as mdp
+from locolab.utils.curriculum import ResumableCurriculumTermCfg as CurrTerm
 
 
 @configclass
 class FlatCurriculumsCfg:
     """Curriculum terms for flat terrain."""
 
-    assistive_force = CurrTerm(
-        mdp.assistive_force_levels,
-        params={
-            "starting_force": 300.0,
-            "decay_steps": 12_000,
-        },
-    )
     lin_vel_cmd_levels = CurrTerm(
         mdp.lin_vel_cmd_levels,
         params={
@@ -36,7 +29,7 @@ class FlatCurriculumsCfg:
         mdp.ang_vel_cmd_levels,
         params={
             "max_ang_vel_z_ranges": (-1.5, 1.5),
-            "percentage_threshold": 0.60,
+            "percentage_threshold": 0.50,
             "velocity_step": 0.1,
         },
     )

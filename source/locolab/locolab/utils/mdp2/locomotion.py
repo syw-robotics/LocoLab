@@ -81,6 +81,24 @@ def feet_air_time(
 
 
 @wp.func
+def feet_soft_landing(
+    world: int,
+    body_link_pose_w: wp.array2d(dtype=wp.transform),
+    body_com_vel_w: wp.array2d(dtype=wp.spatial_vector),
+    body_ids: wp.array(dtype=int),
+    height_threshold: float,
+    max_descent_speed: float,
+):
+    total = float(0)
+    for k in range(body_ids.shape[0]):
+        j = body_ids[k]
+        if wp.transform_get_translation(body_link_pose_w[world, j])[2] < height_threshold:
+            excess_speed = wp.max(-body_com_vel_w[world, j][2] - max_descent_speed, 0.0)
+            total += excess_speed * excess_speed
+    return total
+
+
+@wp.func
 def feet_clearance_flat(
     world: int,
     body_link_pose_w: wp.array2d(dtype=wp.transform),
@@ -264,32 +282,40 @@ def feet_gait(
     threshold: float,
     standing: wp.array(dtype=bool),
 ):
+    if standing.shape[0] > 0 and standing[world]:
+        return 0.0
     phase = (float(length[world]) * dt % period) / period
-    total = float(0)
-    if not standing.shape[0] or not standing[world]:
-        for k in range(sensor_ids.shape[0]):
-            f = phase + phase_offsets[k]
-            if (f - wp.floor(f) < threshold) == (current_contact_time[world, sensor_ids[k]] > 0.0):
-                total += 1.0
-    return total
+    for k in range(sensor_ids.shape[0]):
+        f = phase + phase_offsets[k]
+        if (f - wp.floor(f) < threshold) != (current_contact_time[world, sensor_ids[k]] > 0.0):
+            return 0.0
+    return float(sensor_ids.shape[0])
 
 
 @wp.func
-def body_velocity_l2(
-    world: int, body_com_vel_w: wp.array2d(dtype=wp.spatial_vector), body_ids: wp.array(dtype=int), angular: bool
+def body_lin_vel_z_w_l2(
+    world: int, body_com_vel_w: wp.array2d(dtype=wp.spatial_vector), body_ids: wp.array(dtype=int)
 ):
     total = float(0)
     for k in range(body_ids.shape[0]):
         v = body_com_vel_w[world, body_ids[k]]
-        if angular:
-            total += v[3] * v[3] + v[4] * v[4]
-        else:
-            total += v[2] * v[2]
+        total += v[2] * v[2]
     return total
 
 
 @wp.func
-def body_tilt(
+def body_ang_vel_xy_w_l2(
+    world: int, body_com_vel_w: wp.array2d(dtype=wp.spatial_vector), body_ids: wp.array(dtype=int)
+):
+    total = float(0)
+    for k in range(body_ids.shape[0]):
+        v = body_com_vel_w[world, body_ids[k]]
+        total += v[3] * v[3] + v[4] * v[4]
+    return total
+
+
+@wp.func
+def body_flat_orientation_l2(
     world: int,
     body_link_pose_w: wp.array2d(dtype=wp.transform),
     body_ids: wp.array(dtype=int),

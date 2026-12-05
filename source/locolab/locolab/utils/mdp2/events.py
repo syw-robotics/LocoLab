@@ -131,16 +131,6 @@ def _event(env, cfg):
     return model_event(env, cfg)
 
 
-class WarpAssistiveForce(events.apply_assistive_force):
-    """The manager handles the common release step and the composer accepts a Warp force buffer."""
-
-    def _vertical_forces(self, env, force):
-        if not hasattr(self, "_forces"):
-            self._forces = wp.empty((env.num_envs, 1), dtype=wp.vec3, device=env.device)
-        self._forces.fill_(wp.vec3(0.0, 0.0, force))
-        return self._forces
-
-
 class BoundEvent:
     """The event manager chooses the worlds; MDP2 applies and commits just that mask."""
 

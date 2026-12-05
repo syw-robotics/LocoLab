@@ -21,6 +21,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Sequence, Literal
 
 import torch
+import warp as wp
 
 import isaaclab.utils.math as math_utils
 from isaaclab.envs.mdp.events import push_by_setting_velocity as _push_by_setting_velocity
@@ -32,8 +33,6 @@ from locolab.utils.terrains.terrain_utils import (
     get_terrain_mask,
     range_dict_to_tensor,
 )
-
-from .curriculums import assistive_force_levels
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -49,41 +48,47 @@ _RangeDict = dict[str, tuple[float, float]]
 
 
 class apply_assistive_force(ManagerTermBase):
-    """Restore torso support after scene resets and update it each control step."""
+    """Fade torso support over global control steps at a fixed update interval."""
 
     def __init__(self, cfg, env: ManagerBasedRLEnv):
         super().__init__(cfg, env)
-        self._schedule = getattr(env.cfg.curriculum, "assistive_force", None)
-        if self._schedule is None:
-            raise ValueError("events.assistive_force requires curriculum.assistive_force.")
+        self._asset = env.scene[cfg.params["asset_cfg"].name]
+        force = cfg.params["starting_force"] if cfg.params["decay_steps"] > 0 else 0.0
+        self._forces = wp.full((env.num_envs, 1), wp.vec3(0.0, 0.0, force), device=env.device) if force else None
+
+    def on_resume(self):
+        """Refresh the cached force before the first resumed episode."""
+        self(self._env, None, **self.cfg.params)
 
     def reset(self, env_ids=None):
-        self(self._env, env_ids, **self.cfg.params)
-
-    def __call__(self, env: ManagerBasedRLEnv, env_ids, asset_cfg: SceneEntityCfg):
-        step = env.common_step_counter
-        release_step = max(self._schedule.params["decay_steps"], 0)
-        if step > release_step + 1:
+        forces = self._forces
+        if forces is None:
             return
-
-        composer = env.scene[asset_cfg.name].permanent_wrench_composer
-        if step == release_step + 1:
-            # The zero wrench has reached the simulator.
-            composer.reset()
-            return
-
-        force = assistive_force_levels(env, env_ids, **self._schedule.params)
-        if force == 0.0 and not composer.active:
-            return
-        composer.set_forces_and_torques_index(
-            forces=self._vertical_forces(env, force), body_ids=asset_cfg.body_ids, is_global=True
+        if env_ids is not None:
+            count = len(range(self.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
+            forces = forces[:count]
+        self._asset.permanent_wrench_composer.set_forces_and_torques_index(
+            forces=forces, body_ids=self.cfg.params["asset_cfg"].body_ids, env_ids=env_ids, is_global=True
         )
 
-    def _vertical_forces(self, env, force):
-        if not hasattr(self, "_forces"):
-            self._forces = torch.zeros((env.num_envs, 1, 3), device=env.device)
-        self._forces[:, 0, 2] = force
-        return self._forces
+    def __call__(
+        self, env: ManagerBasedRLEnv, env_ids, asset_cfg: SceneEntityCfg, starting_force: float, decay_steps: int
+    ):
+        forces = self._forces
+        if forces is None:
+            return
+        remaining_steps = decay_steps - env.common_step_counter
+        force = starting_force * remaining_steps / decay_steps if remaining_steps > 0 else 0.0
+        forces.fill_(wp.vec3(0.0, 0.0, force))
+        if force:
+            self.reset(env_ids)
+        else:
+            # Send one zero wrench to overwrite the backend's last applied force.
+            self._asset.permanent_wrench_composer.reset()
+            self._asset.instantaneous_wrench_composer.add_forces_and_torques_index(
+                forces=forces, body_ids=asset_cfg.body_ids, is_global=True
+            )
+            self._forces = None
 
 
 def push_by_setting_velocity(

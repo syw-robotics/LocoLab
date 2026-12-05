@@ -27,7 +27,7 @@ from locolab.tasks.manager_based.locomotion.velocity.mdp.events import apply_ass
 from .actions import DelayedAction, WarpDelayedAction, position_actions
 from .commands import MotionCommand, WarpMotionCommand
 from .conversion import convert
-from .events import BoundEvent, WarpAssistiveForce, bind_events
+from .events import BoundEvent, bind_events
 from .observations import WarpObservationManager
 from .velocity_command import (
     UniformVelocityCommand,
@@ -43,16 +43,16 @@ _COMMANDS = {
 }
 
 
-def _with_warp_terms(cfg, implementations, field="class_type"):
+def _with_warp_terms(cfg, implementations):
     if cfg is None:
         return None
     cfg = copy.copy(cfg)
     entries = cfg if isinstance(cfg, dict) else vars(cfg)
     for name, entry in list(entries.items()):
-        cls = getattr(entry, field, None)
+        cls = getattr(entry, "class_type", None)
         if isinstance(cls, type) and cls in implementations:
             entries[name] = copy.copy(entry)
-            setattr(entries[name], field, implementations[cls])
+            entries[name].class_type = implementations[cls]
     return cfg
 
 
@@ -108,7 +108,7 @@ class ManagerTaskMDP2Env(MDP2RLEnv):
                 n
                 for names in self.event_manager.active_terms.values()
                 for n in names
-                if not isinstance(self.event_manager.get_term_cfg(n).func, (BoundEvent, WarpAssistiveForce))
+                if not isinstance(self.event_manager.get_term_cfg(n).func, (BoundEvent, apply_assistive_force))
             ],
             "curriculum": list(self.curriculum_manager.active_terms),
         }
@@ -119,9 +119,7 @@ class ManagerTaskMDP2Env(MDP2RLEnv):
                 "Manager-authored tasks take their reward and termination terms from the env config."
             )
         cfg = self.cfg
-        self.event_manager = EventManager(
-            _with_warp_terms(cfg.events, {apply_assistive_force: WarpAssistiveForce}, "func"), self
-        )
+        self.event_manager = EventManager(cfg.events, self)
         if "prestartup" in self.event_manager.available_modes:
             raise ValueError("MDP2 manager tasks cannot apply prestartup USD events after the scene is built.")
         self._warp_commands = dict(_COMMANDS)

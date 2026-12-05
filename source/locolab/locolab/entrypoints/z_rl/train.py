@@ -202,6 +202,26 @@ def main(*, add_arguments=None, configure=None):
             _train(args_cli, env_cfg, agent_cfg, log_dir, resume_path, screen)
 
 
+def _configure_curriculum_checkpoint(runner, env, *, resume, mdp_backend):
+    from locolab.utils.curriculum import curriculum_state, restore_curriculum, resume_field_paths
+
+    # Z-RL carries infos into the next save, including stale fields from terms now disabled.
+    state = getattr(runner, "checkpoint_infos", {}).pop("curriculum", None) if resume else None
+    paths = resume_field_paths(env)
+    if not paths:
+        return
+    if state:
+        restore_curriculum(env, paths, state, mdp_backend)
+
+    # Z-RL calls save() for both periodic and final checkpoints. Read the live values each time.
+    save = runner.save
+
+    def save_with_curriculum(path, infos=None):
+        save(path, infos={**(infos or {}), "curriculum": curriculum_state(env, paths)})
+
+    runner.save = save_with_curriculum
+
+
 def _train(args_cli, env_cfg, agent_cfg, log_dir, resume_path, screen):
     """Run training after the simulation runtime has started."""
     import os
@@ -243,6 +263,8 @@ def _train(args_cli, env_cfg, agent_cfg, log_dir, resume_path, screen):
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         # load previously trained model
         runner.load(resume_path)
+
+    _configure_curriculum_checkpoint(runner, env.unwrapped, resume=agent_cfg.resume, mdp_backend=args_cli.mdp_backend)
 
     # load the teacher checkpoint if specified
     if args_cli.teacher_checkpoint:

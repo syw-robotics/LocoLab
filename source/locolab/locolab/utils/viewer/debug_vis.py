@@ -466,14 +466,19 @@ def _draw_velocity(scene: DebugScene, label: str, obj, selector) -> None:
         return
     data = robot.data
     origin = as_numpy(data.root_pos_w, selector) + _marker_offset(obj)
-    quat = xyzw_to_wxyz(as_numpy(data.root_quat_w, selector))
     gain = _length_gain(obj)
+    if hasattr(obj, "get_debug_vis_velocities_w"):
+        quat = np.tile((1.0, 0.0, 0.0, 0.0), (len(origin), 1))
+        goal_vel, current_vel = obj.get_debug_vis_velocities_w()
+    else:
+        quat = xyzw_to_wxyz(as_numpy(data.root_quat_w, selector))
+        goal_vel, current_vel = obj.vel_command_b[:, :2], data.root_lin_vel_b[:, :2]
     _draw_arrow(
         scene,
         f"{label}/goal",
         origin,
         quat,
-        as_numpy(obj.vel_command_b, selector)[:, :2],
+        as_numpy(goal_vel, selector),
         gain,
         _marker_color(obj, "goal_vel_visualizer_cfg", _GOAL_COLOR),
     )
@@ -482,7 +487,7 @@ def _draw_velocity(scene: DebugScene, label: str, obj, selector) -> None:
         f"{label}/current",
         origin,
         quat,
-        as_numpy(data.root_lin_vel_b, selector)[:, :2],
+        as_numpy(current_vel, selector),
         gain,
         _marker_color(obj, "current_vel_visualizer_cfg", _CURRENT_COLOR),
     )

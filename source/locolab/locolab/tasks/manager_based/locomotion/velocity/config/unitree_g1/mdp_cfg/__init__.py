@@ -6,6 +6,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
+# fmt: off
 FOOT_LINK_NAMES = ".*ankle_roll.*"
 FOOT_CONTACT_LINK_NAMES = FOOT_LINK_NAMES
 OTHER_BODY_LINK_NAMES = [
@@ -39,7 +40,6 @@ COORDINATION_JOINT_NAMES = [
 
 PRESERVE_ORDER = True
 
-# fmt: off
 JOINT_NAMES = [
     "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint", "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
     "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint", "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from isaaclab.managers import ManagerTermBase, RewardTermCfg, SceneEntityCfg
-from isaaclab.utils.math import quat_apply_inverse, yaw_quat
+from isaaclab.utils.math import quat_apply, quat_apply_inverse, yaw_quat
 from isaaclab.utils.string import resolve_matching_names_values
 
 if TYPE_CHECKING:
@@ -37,6 +37,19 @@ def track_lin_vel_xy_exp(
     reward = torch.exp(-lin_vel_error / std**2)
     #  reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b.torch[:, 2], 0, 1.0)  # don't penalize when upside down
     return reward
+
+
+def track_planar_velocity(env: ManagerBasedRLEnv, command_name: str, scale: float) -> torch.Tensor:
+    """Score each linear axis independently so a forward error leaves the lateral signal intact."""
+    command = env.command_manager.get_command(command_name)
+    velocity = env.scene["robot"].data.root_lin_vel_b.torch
+    error = (command[:, :2] - velocity[:, :2]).abs()
+    forward = (1.0 + (error[:, 0] / scale).square()).reciprocal()
+    lateral = (-error[:, 1] / scale).exp()
+    # Keep a direct penalty for forward drift during a side step or turn.
+    low_forward_command = (1.0 - command[:, 0].abs() / 0.25).clamp_min(0.0)
+    drift = low_forward_command * error[:, 0].clamp(max=0.40)
+    return 0.4 * forward + 0.6 * lateral - 1.8 * drift
 
 
 def track_ang_vel_z_exp(
@@ -81,53 +94,68 @@ def track_ang_vel_z_world_exp(
 def lin_vel_z_l2(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    select_bodies: bool = False,
-    # body_weights: Sequence[float] | torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Penalize z-axis root or selected-body linear velocity using an L2 squared kernel."""
+    """Penalize z-axis root linear velocity in base frame using an L2 squared kernel."""
     asset: RigidObject = env.scene[asset_cfg.name]
-    if select_bodies:
-        return torch.sum(torch.square(asset.data.body_lin_vel_w.torch[:, asset_cfg.body_ids, 2]), dim=1)
     return torch.square(asset.data.root_lin_vel_b.torch[:, 2])
 
 
 def ang_vel_xy_l2(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    select_bodies: bool = False,
-    # body_weights: Sequence[float] | torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Penalize xy-axis root or selected-body angular velocity using an L2 squared kernel."""
+    """Penalize xy-axis root angular velocity in base frame using an L2 squared kernel."""
     asset: RigidObject = env.scene[asset_cfg.name]
-    if select_bodies:
-        return torch.sum(torch.square(asset.data.body_ang_vel_w.torch[:, asset_cfg.body_ids, :2]), dim=(1, 2))
     return torch.sum(torch.square(asset.data.root_ang_vel_b.torch[:, :2]), dim=1)
 
 
 def flat_orientation_l2(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    select_bodies: bool = False,
+) -> torch.Tensor:
+    """Penalize non-flat root orientation using L2 squared kernel on projected gravity xy-components."""
+    asset: RigidObject = env.scene[asset_cfg.name]
+    return torch.sum(torch.square(asset.data.projected_gravity_b.torch[:, :2]), dim=1)
+
+
+def body_lin_vel_z_w_l2(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize world z-axis linear velocity of selected bodies using an L2 squared kernel."""
+    asset: RigidObject = env.scene[asset_cfg.name]
+    return torch.sum(torch.square(asset.data.body_lin_vel_w.torch[:, asset_cfg.body_ids, 2]), dim=1)
+
+
+def body_ang_vel_xy_w_l2(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Penalize world xy-axis angular velocity of selected bodies using an L2 squared kernel."""
+    asset: RigidObject = env.scene[asset_cfg.name]
+    return torch.sum(torch.square(asset.data.body_ang_vel_w.torch[:, asset_cfg.body_ids, :2]), dim=(1, 2))
+
+
+def body_flat_orientation_l2(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     sensor_cfg: SceneEntityCfg | None = None,
 ) -> torch.Tensor:
-    """Penalize projected gravity xy-components, optionally only for contacting selected bodies.
+    """Penalize projected gravity xy-components for selected bodies, optionally only while in contact.
 
     The asset and sensor must select the same bodies in the same order when masking contacts.
     """
     asset: RigidObject = env.scene[asset_cfg.name]
-    if select_bodies:
-        body_quat_w = asset.data.body_quat_w.torch[:, asset_cfg.body_ids]
-        gravity_w = torch.nn.functional.normalize(asset.data.GRAVITY_VEC_W.torch, dim=-1)
-        gravity_w = gravity_w[:, None, :].expand(*body_quat_w.shape[:-1], -1)
-        projected_gravity_b = quat_apply_inverse(body_quat_w, gravity_w)
-        tilt = projected_gravity_b[..., :2].square()
-        if sensor_cfg is not None:
-            sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-            is_contact = sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids] > 0.0
-            tilt *= is_contact.unsqueeze(-1)
-        return tilt.sum(dim=(1, 2))
-    else:
-        return torch.sum(torch.square(asset.data.projected_gravity_b.torch[:, :2]), dim=1)
+    body_quat_w = asset.data.body_quat_w.torch[:, asset_cfg.body_ids]
+    gravity_w = torch.nn.functional.normalize(asset.data.GRAVITY_VEC_W.torch, dim=-1)
+    gravity_w = gravity_w[:, None, :].expand(*body_quat_w.shape[:-1], -1)
+    projected_gravity_b = quat_apply_inverse(body_quat_w, gravity_w)
+    tilt = projected_gravity_b[..., :2].square()
+    if sensor_cfg is not None:
+        sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
+        is_contact = sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids] > 0.0
+        tilt *= is_contact.unsqueeze(-1)
+    return tilt.sum(dim=(1, 2))
 
 
 class base_height_l2(ManagerTermBase):
@@ -233,44 +261,6 @@ def joint_deviation_l2(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = Scene
     return torch.sum(torch.square(angle), dim=1)
 
 
-def _posture_inverse_variances(
-    joint_names: list[str], std_standing: float, std_moving: dict[str, tuple[float, float]]
-) -> list[tuple[float, float, float]]:
-    _, _, moving = resolve_matching_names_values(std_moving, joint_names)
-    if len(moving) != len(joint_names):
-        raise ValueError("Posture tolerances must cover every joint in the articulation.")
-    standing = 1.0 / std_standing**2
-    return [(standing, 1.0 / walking**2, 1.0 / running**2) for walking, running in moving]
-
-
-class variable_posture(ManagerTermBase):
-    """Reward the default joint pose with separate stand, walk and run tolerances."""
-
-    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
-        super().__init__(cfg, env)
-        params = cfg.params
-        asset = env.scene[params["asset_cfg"].name]
-        values = _posture_inverse_variances(asset.joint_names, params["std_standing"], params["std_moving"])
-        self._inverse_variance = torch.tensor(values, device=env.device).T.contiguous()
-
-    def __call__(
-        self,
-        env: ManagerBasedRLEnv,
-        asset_cfg: SceneEntityCfg,
-        command_name: str,
-        std_standing: float,
-        std_moving: dict[str, tuple[float, float]],
-        walking_threshold: float,
-        running_threshold: float,
-    ) -> torch.Tensor:
-        asset = env.scene[asset_cfg.name]
-        command = env.command_manager.get_command(command_name)
-        speed = torch.linalg.norm(command[:, :2], dim=1) + command[:, 2].abs()
-        regime = (speed >= walking_threshold).long() + (speed >= running_threshold).long()
-        error = asset.data.joint_pos.torch - asset.data.default_joint_pos.torch
-        return torch.exp(-(error.square() * self._inverse_variance[regime]).mean(dim=1))
-
-
 def joint_paired_direction_coordination(
     env: ManagerBasedRLEnv,
     direction_scale: float,
@@ -364,18 +354,15 @@ def feet_air_time(
     return reward
 
 
-def feet_landing_vel_z_l2(
-    env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg
+def feet_soft_landing(
+    env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, height_threshold: float, max_descent_speed: float
 ) -> torch.Tensor:
-    """Penalize downward world-z foot speed at first contact in the control step.
-
-    Velocity is sampled after physics, so this approximates touchdown speed.
-    Asset and sensor body selections must list corresponding feet in the same order.
-    """
-    sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
-    first_contact = sensor.compute_first_contact(env.step_dt).torch[:, sensor_cfg.body_ids]
-    velocity = env.scene[asset_cfg.name].data.body_lin_vel_w.torch[:, asset_cfg.body_ids, 2]
-    return (velocity.clamp_max(0.0).square() * first_contact).sum(dim=1)
+    """Penalize excess downward foot speed below a world-z threshold on flat ground."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    height = asset.data.body_pos_w.torch[:, asset_cfg.body_ids, 2]
+    velocity_z = asset.data.body_lin_vel_w.torch[:, asset_cfg.body_ids, 2]
+    excess_speed = (-velocity_z - max_descent_speed).clamp_min(0.0)
+    return (excess_speed.square() * (height < height_threshold)).sum(dim=1)
 
 
 def feet_air_time_variance(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -415,6 +402,35 @@ def feet_slide(
     reward = torch.sum(body_vel.norm(dim=-1) * contacts, dim=1)
     #  reward *= torch.clamp(-env.scene["robot"].data.projected_gravity_b.torch[:, 2], 0, 1.0)  # don't penalize when upside down
     return reward
+
+
+def wheel_contact_pattern(env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Keep wheels down while rolling and reward completed steps for lateral motion or a turn."""
+    command = env.command_manager.get_command(command_name)
+    # A turn demands sideways velocity at the front and rear wheels, roughly 0.20 m from the base center.
+    step_demand = ((command[:, 1].abs() + 0.20 * command[:, 2].abs()) / 0.30).clamp(max=1.0)
+    sensor = env.scene.sensors[sensor_cfg.name]
+    touchdown = sensor.compute_first_contact(env.step_dt).torch[:, sensor_cfg.body_ids]
+    last_air_time = sensor.data.last_air_time.torch[:, sensor_cfg.body_ids]
+    steps = ((last_air_time - 0.07).clamp(0.0, 0.17) * touchdown).sum(dim=1)
+    air_time = sensor.data.current_air_time.torch[:, sensor_cfg.body_ids]
+    airborne = (air_time > 0.04).sum(dim=1)
+    # Give credit during a swing and let it expire so a held-up wheel cannot collect reward indefinitely.
+    swing = (air_time / 0.07).clamp(max=1.0) * ((0.28 - air_time) / 0.10).clamp(0.0, 1.0)
+    stepping = steps + 0.10 * (swing.sum(dim=1) - (airborne - 2).clamp_min(0))
+    return step_demand * stepping - 0.025 * (1.0 - step_demand) * airborne
+
+
+def wheel_lateral_slip(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Penalize lateral motion of loaded wheels along their axles."""
+    robot = env.scene[asset_cfg.name]
+    sensor = env.scene.sensors[sensor_cfg.name]
+    velocity = robot.data.body_lin_vel_w.torch[:, asset_cfg.body_ids]
+    axle = torch.zeros_like(velocity)
+    axle[..., 1] = 1.0
+    axle = quat_apply(robot.data.body_quat_w.torch[:, asset_cfg.body_ids], axle)
+    contact = sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids] > 0.0
+    return ((velocity * axle).sum(dim=-1).square() * contact).sum(dim=1)
 
 
 def feet_too_near_bipedal(
@@ -584,12 +600,12 @@ def feet_clearance(
 
 
 class feet_gait(ManagerTermBase):
-    """Reward feet whose contact states match the configured periodic gait.
+    """Reward an exact match to the configured periodic contact pattern.
 
     Each foot follows the same normalized gait cycle with an individual phase
-    offset. A phase below ``threshold`` represents stance; otherwise it
-    represents swing. The reward is the number of feet whose actual contact
-    state matches the expected state.
+    offset. A phase below ``threshold`` represents stance and the rest of the
+    cycle represents swing. A complete match earns one point per selected
+    foot. Any mismatch or a standing command gives zero.
 
     The phase offsets are static configuration, so they are transferred to the
     simulation device once when the reward term is initialized.
@@ -628,11 +644,11 @@ class feet_gait(ManagerTermBase):
 
         # A threshold above 0.5 introduces a double-stance portion of the cycle.
         is_stance = leg_phase < threshold
-        reward = torch.sum(is_stance == is_contact, dim=1, dtype=torch.float)
+        matched = (is_stance == is_contact).all(dim=1)
 
         if command_name is not None:
-            reward *= ~env.command_manager.get_term(command_name).is_standing_env
-        return reward
+            matched.masked_fill_(env.command_manager.get_term(command_name).is_standing_env, False)
+        return matched * float(is_contact.shape[1])
 
 
 # -------------------- MISC Rewards -------------------- #
@@ -682,18 +698,17 @@ def undesired_contacts(env: ManagerBasedRLEnv, threshold: float, sensor_cfg: Sce
 
 
 def volume_points_penetration(
-    env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, tolerance: float = 0.0, min_speed: float = 0.0
+    env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, min_speed: float = 0.0
 ) -> torch.Tensor:
     """Penalize virtual-obstacle penetration; optional speed floor also penalizes static feet."""
     volume_sensor: VolumePoints = env.scene.sensors[sensor_cfg.name]
     penetration = volume_sensor.data.penetration_offset.flatten(1, 2)  # (N, B*P, 3)
     penetration_depth = torch.norm(penetration, dim=-1)  # (N, B*P)
-    in_obstacle = (penetration_depth > tolerance).float()
     points_vel = volume_sensor.data.points_vel_w.flatten(1, 2)  # (N, B*P, 3)
     points_vel_norm = torch.norm(points_vel, dim=-1)
     if min_speed > 0.0:
         points_vel_norm.clamp_min_(min_speed)
-    return torch.sum(in_obstacle * (points_vel_norm + 1e-6) * penetration_depth, dim=-1)
+    return torch.sum((points_vel_norm + 1e-6) * penetration_depth, dim=-1)
 
 
 def is_alive(env: ManagerBasedRLEnv) -> torch.Tensor:

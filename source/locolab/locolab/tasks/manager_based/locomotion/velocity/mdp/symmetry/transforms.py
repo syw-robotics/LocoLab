@@ -106,8 +106,10 @@ def joint_action(*, term, **_) -> MirrorTransform:
     return transform
 
 
-def last_joint_action(*, env, **_) -> MirrorTransform:
-    """Mirror the last action with the active ``joint_pos`` action transform."""
+def last_joint_action(*, env, term_cfg=None, **_) -> MirrorTransform:
+    """Mirror the last action of a selected joint action term."""
+    if term_cfg is not None and (action_name := term_cfg.params.get("action_name")) is not None:
+        return joint_action(term=env.action_manager.get_term(action_name))
     active_terms = env.action_manager.active_terms
     if active_terms != ["joint_pos"]:
         raise ValueError(

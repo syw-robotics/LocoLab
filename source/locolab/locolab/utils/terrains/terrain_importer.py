@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -249,42 +248,35 @@ class TerrainImporter:
             size = ((num_rows - 1) * spacing + 100.0, (num_cols - 1) * spacing + 100.0)
 
         # obtain ground plane color from the configured visual material
-        color = (0.0, 0.0, 0.0)
+        color = None
         if self.cfg.visual_material is not None:
             material = self.cfg.visual_material.to_dict()
-            # defaults to the `GroundPlaneCfg` color if diffuse color attribute is not found
             if "diffuse_color" in material:
                 color = material["diffuse_color"]
             else:
                 logger.warning(
                     "Visual material specified for ground plane but no diffuse color found."
-                    " Using default color: (0.0, 0.0, 0.0)"
+                    " Preserving the ground plane's authored material."
                 )
 
-        # get the mesh
+        # Use Isaac Lab's default checker asset so the spawner scales UVs with the plane.
         ground_plane_cfg = sim_utils.GroundPlaneCfg(
-            usd_path=str(Path(__file__).resolve().parents[2] / "assets/terrains/checker_ground/default_ground_plane.usda"),
             physics_material=self.cfg.physics_material,
             size=size,
             color=color,
         )
         ground_plane_cfg.func(prim_path, ground_plane_cfg)
 
-        # Isaac Lab only rescales UVs for its remote default asset; keep our local copy metric too.
-        from pxr import Gf, UsdGeom
-
-        from isaaclab.sim import get_current_stage
-
-        mesh = UsdGeom.Mesh(get_current_stage().GetPrimAtPath(f"{prim_path}/Environment/Geometry"))
-        half_u, half_v = size[0] / 4.0, size[1] / 4.0
-        UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st").Set(
-            [
-                Gf.Vec2f(-half_u, -half_v),
-                Gf.Vec2f(half_u, -half_v),
-                Gf.Vec2f(half_u, half_v),
-                Gf.Vec2f(-half_u, half_v),
-            ]
-        )
+        # Run python source/locolab/locolab/assets/terrains/checker_ground/checker_editor.py and save in the browser.
+        # Uncomment the block below to use the local checker texture on Isaac Lab's default plane.
+        # from pathlib import Path
+        # from pxr import Sdf
+        # from isaaclab.sim import get_current_stage
+        #
+        # checker = Path(__file__).resolve().parents[2] / "assets/terrains/checker_ground"
+        # texture = checker / "Materials/Textures/default_ground_plane_albedo.png"
+        # shader = get_current_stage().GetPrimAtPath(f"{prim_path}/Looks/theGrid/Shader")
+        # shader.GetAttribute("inputs:diffuse_texture").Set(Sdf.AssetPath(str(texture)))
 
     def import_mesh(self, name: str, mesh: trimesh.Trimesh, terrain_generator=None):
         """Import a mesh into the simulator.

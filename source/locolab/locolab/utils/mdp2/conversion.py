@@ -53,11 +53,15 @@ for name in ("bad_orientation", "root_height_below_minimum"):
         _TERMS[getattr(module, name)] = getattr(native, name)
 
 for fn in (
+    rewards.body_lin_vel_z_w_l2,
+    rewards.body_ang_vel_xy_w_l2,
+    rewards.body_flat_orientation_l2,
     rewards.joint_power_l1,
     rewards.joint_deviation_l2,
     rewards.stand_still,
     rewards.feet_air_time,
     rewards.feet_slide,
+    rewards.feet_soft_landing,
     rewards.feet_clearance_flat,
     rewards.undesired_contacts,
     terminations.illegal_contact,
@@ -112,11 +116,7 @@ def convert(env, cfg, role):
         sensor_cfg = p.get("sensor_cfg")
         sensor = mdp2.Entity(sensor_cfg.name) if sensor_cfg else None
         inputs, params = {}, {}
-        if p.get("select_bodies") and cfg.func in (rewards.lin_vel_z_l2, rewards.ang_vel_xy_l2):
-            term = mdp2.Term(warp=locomotion.body_velocity_l2)
-            params["angular"] = cfg.func is rewards.ang_vel_xy_l2
-        elif p.get("select_bodies") and cfg.func is rewards.flat_orientation_l2:
-            term = mdp2.Term(warp=locomotion.body_tilt)
+        if cfg.func is rewards.body_flat_orientation_l2:
             params["contacts"] = (
                 env.scene[sensor.name].data.current_contact_time.warp
                 if sensor

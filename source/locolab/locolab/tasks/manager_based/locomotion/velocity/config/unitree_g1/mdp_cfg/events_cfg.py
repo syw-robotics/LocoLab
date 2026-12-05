@@ -126,9 +126,13 @@ class FlatEventCfg(EventCfg):
     assistive_force = EventTerm(
         func=mdp.apply_assistive_force,
         mode="interval",
-        interval_range_s=(0.0, 0.0),
+        interval_range_s=(1.0, 1.0),
         is_global_time=True,
-        params={"asset_cfg": SceneEntityCfg("robot", body_names=TORSO_LINK_NAME)},
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=TORSO_LINK_NAME),
+            "starting_force": 300.0,
+            "decay_steps": 12_000,  # vanish after 500 iter: 500 * 24 = 12_000
+        },
     )
 
 

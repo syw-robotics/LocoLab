@@ -24,7 +24,7 @@ INSTALL_REQUIRES = [
     # Imported lazily by --viser and reference motion ghosts.
     "viser>=1.0.27",
     "mjviser==0.0.14",
-    "assetx @ git+https://github.com/syw-robotics/assetx.git",
+    "assetx @ git+https://github.com/btx0424/assetx.git",
 ]
 
 
