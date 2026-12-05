@@ -38,7 +38,7 @@ def assetx_export_usd(
     if importlib.util.find_spec("assetx") is None:
         raise ModuleNotFoundError(
             "assetx is missing. It is a locolab dependency from "
-            "git+https://github.com/syw-robotics/assetx.git (see README)."
+            "git+https://github.com/btx0424/assetx.git (see README)."
         )
 
     cli = [] if source.suffix.lower() in _MJCF else _urdf_cli(

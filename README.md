@@ -60,7 +60,7 @@ python scripts/tools/list_envs.py
 <details>
 <summary>📄 Extra dependencies</summary>
 
-The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/syw-robotics/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
+The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/btx0424/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
 
 
 | Module | Default install | Add-on |

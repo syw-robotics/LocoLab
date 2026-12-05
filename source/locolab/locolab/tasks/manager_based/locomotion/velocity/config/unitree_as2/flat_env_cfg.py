@@ -13,7 +13,7 @@ from isaaclab.sensors import ContactSensorCfg
 from isaaclab.sim.schemas import UsdPhysicsCollisionCfg
 from isaaclab.utils import configclass
 
-from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
+from isaaclab_isaacsim.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
 from locolab.assets.robots.unitree.AS2.as2 import UNITREE_AS2_CFG
 from locolab.utils.physics import set_locomotion_physics, set_self_collisions

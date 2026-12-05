@@ -16,7 +16,7 @@ from isaaclab_newton.physics import (
     SteelSolverCfg,
 )
 from isaaclab_ov.physics import OvPhysxCfg
-from isaaclab_physx.physics import PhysxCfg
+from isaaclab_isaacsim.physics import PhysxCfg
 
 from isaaclab.physics import PhysxAutoCfg
 from isaaclab.utils import configclass
