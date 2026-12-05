@@ -6,7 +6,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
+from isaaclab_ov.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg

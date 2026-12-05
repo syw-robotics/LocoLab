@@ -52,6 +52,9 @@ source .venv/bin/activate
 cd <path-to-locolab>
 bash install.sh <path-to-isaaclab> <path-to-z_rl>
 
+# Fetch the robot assets required by the task.
+python -m locolab.assets.robots fetch g1  # other robots: go2, go2w, b2, as2
+
 # Verify backend imports and task registration.
 python -c "import ovphysx.types, z_rl, z_rl_loco_lab, locolab; print('Imports OK')"
 python scripts/tools/list_envs.py
@@ -60,7 +63,7 @@ python scripts/tools/list_envs.py
 <details>
 <summary>📄 Extra dependencies</summary>
 
-The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/syw-robotics/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
+The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/btx0424/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
 
 
 | Module | Default install | Add-on |

@@ -139,7 +139,7 @@ class PrivObsCfg(ObsGroup):
         params={"sensor_cfg": SceneEntityCfg("feet_contact_forces", body_names=FOOT_LINK_NAMES)},
         symmetry_transform=symmetry.body_scalar,
     )
-    gai_phase = SymmObsTerm(
+    gait_phase = SymmObsTerm(
         func=mdp.gait_phase,
         params={"period": GAIT_PERIOD},
         symmetry_transform=symmetry.biped_gait_phase,

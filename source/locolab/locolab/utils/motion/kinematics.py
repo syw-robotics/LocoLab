@@ -1,14 +1,14 @@
 """Torch FK built once from the same MJCF as the simulated robot."""
 
-from pathlib import Path
-
 import mujoco
 import numpy as np
 import torch
 from torch import nn
 from z_rl.models.dynamics import quat_apply, quat_mul, rotvec_to_quat
 
-G1_MJCF = Path(__file__).parents[2] / "assets/robots/unitree/G1/xml/g1_29dof_pelvis_base.xml"
+from locolab.assets.robots.store import robot_directory
+
+G1_MJCF = robot_directory("g1", required=False) / "xml/g1_29dof_pelvis_base.xml"
 
 
 class Kinematics(nn.Module):

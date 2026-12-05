@@ -397,6 +397,9 @@ def mesh_straight_gap_terrain(
     island_w_min, island_w_max = cfg.island_width_range
     if island_w_min <= 0.0 or island_w_min > island_w_max:
         raise ValueError(f"Invalid island_width_range: {cfg.island_width_range}.")
+    max_width_diff = cfg.max_island_width_diff
+    if max_width_diff is not None and not max_width_diff >= 0.0:
+        raise ValueError(f"Invalid max_island_width_diff: {max_width_diff}.")
     offset_min, offset_max = cfg.island_y_offset_range
     if offset_min > offset_max:
         raise ValueError(f"Invalid island_y_offset_range: {cfg.island_y_offset_range}.")
@@ -452,11 +455,21 @@ def mesh_straight_gap_terrain(
             room = remaining - gap_width
             if room + 1e-8 < island_w_min:
                 break
-            x_width = min(float(np.random.uniform(island_w_min, island_w_max)), room)
+            x_min, x_max = island_w_min, island_w_max
+            y_min, y_max = island_w_min, island_w_max
+            if max_width_diff is not None and islands:
+                prev_x, prev_y, _, _ = islands[-1]
+                x_min = max(x_min, prev_x - max_width_diff)
+                if room < x_min:
+                    break
+                x_max = min(x_max, prev_x + max_width_diff)
+                y_min = max(y_min, prev_y - max_width_diff)
+                y_max = min(y_max, prev_y + max_width_diff)
+            x_width = min(float(np.random.uniform(x_min, x_max)), room)
             islands.append(
                 (
                     x_width,
-                    float(np.random.uniform(island_w_min, island_w_max)),
+                    float(np.random.uniform(y_min, y_max)),
                     float(np.random.uniform(offset_min, offset_max)),
                     float(np.random.uniform(height_min, height_max)),
                 )

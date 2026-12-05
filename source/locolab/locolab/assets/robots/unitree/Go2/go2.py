@@ -17,9 +17,10 @@ from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
 from locolab.assets.robots.common import LocoLabArticulationCfg, assetx_export_usd_cfg
+from locolab.assets.robots.store import robot_directory
 from locolab.utils.symmetry import complete_symmetry_mapping
 
-_GO2_DIR = os.path.dirname(os.path.abspath(__file__))
+_GO2_DIR = robot_directory("go2")
 _GO2_SOURCE_URDF = os.path.join(_GO2_DIR, "urdf", "go2_description.urdf")
 
 # fmt: off

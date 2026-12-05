@@ -13,7 +13,6 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
 
 import locolab.tasks.manager_based.locomotion.velocity.mdp as mdp
-from locolab.tasks.manager_based.locomotion.velocity.mdp.rewards import feet_air_time_variance
 
 from . import (
     FOOT_LINK_NAMES,
