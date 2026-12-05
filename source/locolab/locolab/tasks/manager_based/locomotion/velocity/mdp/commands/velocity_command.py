@@ -326,9 +326,8 @@ class UniformVelocityCommandByTerrain(UniformVelocityCommand):
 
         self._terrain_type_indices = type_indices.to(device=self.device, dtype=torch.long)
         self._command_range_table = range_table
-        # Terrain type does not change when the curriculum row changes, so clip bounds are fixed per env.
-        ang_bounds = range_table[self._terrain_type_indices, 2]
-        self._per_env_ang_vel_bounds = (ang_bounds[:, 0], ang_bounds[:, 1])
+        self._ang_bounds = range_table[self._terrain_type_indices, 2]
+        self._per_env_ang_vel_bounds = (self._ang_bounds[:, 0], self._ang_bounds[:, 1])
 
     def __str__(self) -> str:
         msg = super().__str__().replace("UniformVelocityCommand:", "UniformVelocityCommandByTerrain:", 1)
@@ -342,6 +341,8 @@ class UniformVelocityCommandByTerrain(UniformVelocityCommand):
         samples = bounds[:, :, 0] + (bounds[:, :, 1] - bounds[:, :, 0]) * torch.rand(num_envs, 4, device=self.device)
         r = torch.empty(num_envs, device=self.device)
         if self.cfg.heading_command:
+            # may have moved these worlds to a different terrain type at reset.
+            self._ang_bounds[env_ids] = bounds[:, 2]
             self.heading_target[env_ids] = samples[:, 3]
             self.is_heading_env[env_ids] = r.uniform_(0.0, 1.0) <= self.cfg.rel_heading_envs
         self._apply_command_modes(env_ids, samples[:, :3], r)

@@ -21,15 +21,12 @@ def main(*, add_arguments=None, configure=None):
     """
     import argparse
     import os
-    import sys
 
-    from locolab.utils.mdp2.backend import add_mdp_backend_arg, apply_mdp_backend
+    from locolab.entrypoints.common.cli import add_play_args
+    from locolab.entrypoints.common.playback import resolve_play_config
     from locolab.utils.startup import (
         PLAY_NUM_STAGES,
-        add_motion_file_arg,
-        apply_motion_file_override,
         loading_screen,
-        prepend_motion_file_hydra_override,
         report_run_summary,
         restore_motion_file,
     )
@@ -37,32 +34,15 @@ def main(*, add_arguments=None, configure=None):
 
     from isaaclab.app import add_launcher_args, launch_simulation  # isort: skip
 
+    from isaaclab_rl.entrypoints import common
+
     from . import cli_args
 
     # add argparse arguments
-    parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
-    parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
-    parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
-    parser.add_argument(
-        "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
-    )
-    parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
-    parser.add_argument("--task", type=str, default=None, help="Name of the task.")
-    parser.add_argument(
-        "--agent", type=str, default="rsl_rl_cfg_entry_point", help="Name of the RL agent configuration entry point."
-    )
-    parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
-    parser.add_argument(
-        "--use_pretrained_checkpoint",
-        action="store_true",
-        help="Use the pre-trained checkpoint from Nucleus.",
-    )
-    parser.add_argument("--realtime", action="store_true", default=False, help="Run in real time, if possible.")
-
+    parser = argparse.ArgumentParser(description="Play a checkpoint with RSL-RL.")
+    add_play_args(parser, agent_default="rsl_rl_cfg_entry_point")
     # for viser remote web viewer
     add_play_viewer_args(parser)
-    add_motion_file_arg(parser)
-    add_mdp_backend_arg(parser)
     # append RSL-RL cli arguments
     cli_args.add_rsl_rl_args(parser)
     # append simulation launcher cli args
@@ -74,32 +54,20 @@ def main(*, add_arguments=None, configure=None):
         add_arguments(parser)
 
     args_cli, hydra_args = setup_preset_cli(parser)
+    common.set_hydra_args(hydra_args)
 
-    # clear out sys.argv for Hydra
-    sys.argv = [sys.argv[0]] + hydra_args
-
-    import locolab.tasks  # noqa: F401
-
-    from isaaclab.envs.utils.video_recorder_cfg import VideoRecorderCfg
     from isaaclab.utils.assets import retrieve_file_path
 
     from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg
     from isaaclab_rl.utils.pretrained_checkpoint import get_published_pretrained_checkpoint
 
     from isaaclab_tasks.utils import get_checkpoint_path
-    from isaaclab_tasks.utils.hydra import resolve_task_config
 
-    motion_overrides = prepend_motion_file_hydra_override(args_cli.motion_file, hydra_args)
-    env_cfg, agent_cfg = resolve_task_config(args_cli.task, args_cli.agent, overrides=motion_overrides)
-    env_cfg = apply_mdp_backend(env_cfg, args_cli.mdp_backend)
-    # grab task name for checkpoint path
-    task_name = args_cli.task.split(":")[-1]
-    train_task_name = task_name.replace("-Play", "")
+    env_cfg, agent_cfg = resolve_play_config(args_cli, hydra_args)
+    train_task_name = common.normalize_task_name(args_cli.task).removesuffix("-Play")
 
     # override configurations with non-hydra CLI arguments
     agent_cfg: RslRlBaseRunnerCfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
-    env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
-    apply_motion_file_override(env_cfg, args_cli.motion_file)
 
     if configure is not None:
         configure(args_cli, env_cfg, agent_cfg)
@@ -132,20 +100,12 @@ def main(*, add_arguments=None, configure=None):
     # for viser remote web viewer
     prepare_play_viewer(args_cli, env_cfg)
 
-    if args_cli.video:
-        env_cfg.video_recorders = [
-            VideoRecorderCfg(
-                source="viz:kit",
-                output_dir=os.path.join(log_dir, "videos", "play"),
-                video_length=args_cli.video_length,
-                video_interval=0,
-            )
-        ]
-        print("[INFO] Recording a video during playback.")
+    common.pre_launch_video_config(env_cfg, args_cli)
 
     with loading_screen(args_cli, num_stages=PLAY_NUM_STAGES) as screen:
         screen.stage("Launching simulation")
         with launch_simulation(env_cfg, args_cli):
+            common.apply_video_recording(env_cfg, log_dir, args_cli, subdir="play", checkpoint_path=resume_path)
             report_run_summary(screen, args_cli, env_cfg, library="rsl_rl", action="play")
             _play(args_cli, env_cfg, agent_cfg, resume_path, screen)
 
@@ -158,6 +118,7 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, screen):
     import torch
     from locolab.utils.mdp2.backend import make_mdp_env
     from locolab.utils.viewer import open_play_viewer
+    from isaaclab_rl.entrypoints.common import video_playback_steps
     from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 
     from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
@@ -191,6 +152,12 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, screen):
     # obtain the trained policy for inference
     policy = runner.get_inference_policy(device=env.unwrapped.device)
 
+    if getattr(args_cli, "evaluate", False):
+        from locolab.entrypoints.common.playback import evaluate_policy
+
+        screen.close()
+        return evaluate_policy(env, policy)
+
     # export the trained policy to JIT and ONNX formats
     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
 
@@ -207,7 +174,7 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, screen):
     viewer = open_play_viewer(env, args_cli)
 
     obs = env.get_observations()
-    timestep = 0
+    video_steps = video_playback_steps(args_cli, env_cfg)
     # simulate environment
     try:
         while env.unwrapped.sim.is_running():
@@ -223,13 +190,12 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, screen):
                     obs, _, dones, _ = env.step(actions)
                     # reset recurrent states for episodes that have terminated
                     policy.reset(dones)
+                    if video_steps is not None:
+                        video_steps -= 1
+                        if video_steps == 0:
+                            break
             if viewer.after_step(obs):
                 continue
-            if args_cli.video:
-                timestep += 1
-                # Exit the play loop after recording one video
-                if timestep == args_cli.video_length:
-                    break
 
             # time delay for real time evaluation
             sleep_time = dt - (time.time() - start_time)

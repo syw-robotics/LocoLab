@@ -40,9 +40,9 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # Add required OV PhysX and Viser dependencies; Newton MJWarp and GL are in the base install.
 extras=(--extra ovphysx --extra viser)
 
-# With --all, also install Newton RTX and Isaac Sim / Kit dependencies.
+# With --all, also install Newton RTX and video recording dependencies.
 if [[ "${3:-}" == "--all" ]]; then
-    extras+=(--extra ovrtx --extra isaacsim)
+    extras+=(--extra ovrtx --extra video)
 fi
 
 # Both RSL-RL distributions own rsl_rl/. Remove their overlapping files before

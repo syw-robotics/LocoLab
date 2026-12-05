@@ -2,7 +2,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-"""The small surface play scripts call. The viewer itself stays in ``viser_play``."""
+"""Common play loop interface for optional browser viewers."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import argparse
 
 
 class _IdlePlayViewer:
-    """Stand-in used when ``--viser`` was not passed. Every method is a no-op."""
+    """Stand-in when neither viewer was requested."""
 
     paused = False
     paces = False
@@ -26,8 +26,13 @@ class _IdlePlayViewer:
 
 
 def add_play_viewer_args(parser: argparse.ArgumentParser) -> None:
-    """Register ``--viser``. The viewer stays off unless the flag is passed."""
-    parser.add_argument(
+    """The play loop has one owner for pause, reset and pacing."""
+    viewers = parser.add_mutually_exclusive_group()
+    viewers.add_argument("--studio", action="store_true", help="Serve LocoLab Studio for presentation and recording.")
+    parser.add_argument("--studio-host", default="127.0.0.1", help="Studio bind address.")
+    parser.add_argument("--studio-port", type=int, default=8080, help="Studio starting port. Busy ports are skipped.")
+    parser.add_argument("--studio-project", metavar="DIR", help="Read and save task settings in DIR/.locolab/studio.")
+    viewers.add_argument(
         "--viser",
         action="store_true",
         default=False,
@@ -57,7 +62,7 @@ def prepare_play_viewer(args, env_cfg) -> None:
 
     Call this after the play config is finalized and before ``gym.make``.
     """
-    if not getattr(args, "viser", False):
+    if not (getattr(args, "viser", False) or getattr(args, "studio", False)):
         return
     from .terrain import retain_terrain_mesh_for_viewer
 
@@ -66,6 +71,16 @@ def prepare_play_viewer(args, env_cfg) -> None:
 
 def open_play_viewer(env, args):
     """Open the viewer, or return an idle object with the same methods."""
+    if getattr(args, "studio", False):
+        from .studio_play import StudioPlayViewer
+
+        return StudioPlayViewer(
+            env,
+            host=args.studio_host,
+            port=args.studio_port,
+            task_name=getattr(args, "task", None),
+            project=getattr(args, "studio_project", None),
+        )
     if not getattr(args, "viser", False):
         return _IdlePlayViewer()
     from .viser_play import ViserPlayViewer

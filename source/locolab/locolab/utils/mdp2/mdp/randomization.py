@@ -193,8 +193,6 @@ def model_event(env, cfg):
     if type(cfg.func) is mdp.randomize_rigid_body_material:
         impl = cfg.func._impl
         manager = env.sim.backend_manager
-        if manager.shares_materials:
-            return None
         ids = wp.from_torch(impl._shape_indices.to(env.device))
         bindings = [
             (impl._friction_binding, impl._static_friction_range),

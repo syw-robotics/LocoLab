@@ -1,6 +1,6 @@
 # URDF / MJCF → USD
 
-`assetx_export_usd_cfg` (`locolab.assets.robots.common`) exports a URDF or MJCF with [assetx](https://github.com/syw-robotics/assetx.git) and returns an Isaac Lab `UsdFileCfg`. locolab installs assetx from that git URL. `uv` must be on `PATH`; Go2 / B2 DAE also need `pycollada` (see the repo README). Fix conversion bugs in assetx.
+`assetx_export_usd_cfg` (`locolab.assets.robots.common`) exports a URDF or MJCF with [assetx](https://github.com/btx0424/assetx.git) and returns an Isaac Lab `UsdFileCfg`. locolab installs assetx from that git URL. `uv` must be on `PATH`; Go2 / B2 DAE also need `pycollada` (see the repo README). Fix conversion bugs in assetx.
 
 ## Call
 
@@ -30,7 +30,7 @@ Collision geoms land under `{link}/collisions`, visuals under `visuals`. Foot fr
 `--viser` uses `mjviser` to render the saved `model.xml` beside the spawned
 `usd/` directory. Motion ghosts use the same XML and default to its original
 visual meshes. mjviser's explicit Convex hull option replaces both Visual and
-browser ghost meshes with visual-only hulls; Kit/Newton ghosts retain their
+browser ghost meshes with visual-only hulls. Newton ghosts retain their
 original meshes. This keeps the
 visualization's fixed-link and collision-shape edits consistent with the exported
 USD. Main robot poses come from the simulation; playback, terrain and debug

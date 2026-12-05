@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>LocoLab Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="studio.css">
+  <script type="module" src="studio.js"></script>
+</head>
+<body data-theme="Pearl">
+  <div id="status" role="status">Loading scene…</div>
+  <header>
+    <div class="heading">
+      <div class="brand">LocoLab <span>Studio</span></div>
+      <div id="task"></div>
+    </div>
+    <div class="glass capsule">
+      <span id="state">Connecting</span>
+      <button id="env-menu" popovertarget="environments" title="Choose environment">Env 0</button>
+    </div>
+  </header>
+  <div class="glass" id="environments" popover>
+    <label>Focus<select id="env" aria-label="Environment"></select></label>
+    <label id="all-row">All environments<input type="checkbox" id="all"></label>
+  </div>
+  <aside class="glass" hidden id="inspector">
+    <div class="row"><h2 id="panel-title"></h2><button id="close" title="Close" data-icon="close"></button></div>
+    <div class="row" id="appearance" hidden>
+      <span id="save-status" role="status"></span>
+      <button id="project" title="Save Scene and Layers to .locolab/studio in the play directory">Save to project</button>
+    </div>
+    <div id="settings" hidden>
+      <div id="themes"></div>
+      <div class="row">
+        <h3>Lighting</h3>
+        <button id="restore" title="Restore default scene settings for this task">Defaults</button>
+      </div>
+      <label>Tone mapping<select id="tone">
+        <option>Neutral</option><option value="ACES">ACES Filmic</option><option>Linear</option>
+      </select></label>
+      <div id="lighting"></div>
+      <details id="lights"><summary>Light sources</summary></details>
+      <details id="material"><summary>Model material</summary></details>
+      <h3>Ground</h3>
+      <label>Soft shadows<input type="checkbox" id="shadows" checked></label>
+      <div id="grid-row">
+        <label>Ground grid<input type="checkbox" id="grid" checked></label>
+        <div id="grid-range">
+          <label for="grid-radius">Grid radius<output id="radius-value" for="grid-radius"></output></label>
+          <input type="range" id="grid-radius" min="1" max="50" step=".25">
+        </div>
+      </div>
+      <button class="wide" id="hide">Hide controls <kbd>H</kbd></button>
+    </div>
+    <div id="layers" hidden>
+      <p id="empty" hidden>No debug layers in this scene.</p>
+      <div id="terms"></div>
+    </div>
+    <div id="camera" hidden>
+      <label>Reference<select id="space"><option value="robot">Follow robot</option><option value="world">Fixed world</option></select></label>
+      <label>Auto orbit<input type="checkbox" id="orbit"></label>
+      <label>Field of view<output id="angle">40°</output></label>
+      <input type="range" id="fov" min="15" max="85" value="40" aria-label="Field of view">
+      <label for="move-speed">WASD + Q/E speed<output id="move-speed-value" for="move-speed"></output></label>
+      <input type="range" id="move-speed" min="0.1" max="4" step="0.1" value="2">
+      <div class="row" id="framing">
+        <button id="home" title="Recenter on the selected robot (F)">Center robot <kbd>F</kbd></button>
+        <button id="wide" title="Frame all visible robots in world coordinates">Wide shot</button>
+      </div>
+      <details id="coordinates">
+        <summary>Camera coordinates <span>m</span></summary>
+        <div id="positions">
+          <span></span><span>X</span><span>Y</span><span>Z ↑</span>
+          <span>Position</span>
+          <input type="number" step="0.01" aria-label="Position X">
+          <input type="number" step="0.01" aria-label="Position Y">
+          <input type="number" step="0.01" aria-label="Position Z">
+          <span>Look at</span>
+          <input type="number" step="0.01" aria-label="Look at X">
+          <input type="number" step="0.01" aria-label="Look at Y">
+          <input type="number" step="0.01" aria-label="Look at Z">
+        </div>
+      </details>
+      <details id="camera-path">
+        <summary aria-controls="path">Camera path &amp; keyframes</summary>
+        <div class="row" id="takes">
+          <button id="take">Record path</button>
+          <button id="edit-curve" aria-pressed="false">Edit curve</button>
+          <button id="cancel-take" hidden>Cancel</button>
+        </div>
+        <label>Duration (s)<input type="number" id="duration" min="1" max="600" step=".01" value="8"></label>
+        <label>Trajectory<select id="trajectory"><option value="orbit">Orbit</option><option value="spline">XYZ spline</option></select></label>
+        <label for="smoothing">Smoothing<output id="smooth-value" for="smoothing">100%</output></label>
+        <input type="range" id="smoothing" min="0" max="100" value="100">
+        <label id="sync-row" hidden>Sync to replay<input type="checkbox" id="sync" checked></label>
+        <p id="path-help">Press K to save a key. Ctrl/⌘-click to select multiple keys, Shift-click for a range. Delete removes the selection.</p>
+        <p id="take-help" hidden>Move with the mouse or WASD. Q/E lowers or raises the camera. Stop &amp; use replaces the current path. Esc cancels.</p>
+      </details>
+    </div>
+  </aside>
+  <footer>
+    <section class="glass track" id="path" hidden>
+      <div id="curve-editor" hidden>
+        <div class="row"><span>Drag a point to move the camera</span>
+          <select id="plane" aria-label="Curve view"><option value="xy">Top · XY</option><option value="xz">Side · XZ</option><option value="yz">Side · YZ</option></select>
+        </div>
+        <svg id="curve" viewBox="0 0 500 140" aria-label="Camera trajectory"></svg>
+      </div>
+      <div class="row">
+        <button id="preview" data-icon="play" title="Preview camera path"></button>
+        <output id="time"></output>
+        <button id="add" class="action" title="Save current camera at playhead (K)">+ Keyframe</button>
+        <button id="undo" data-icon="undo" title="Undo path edit (Ctrl/⌘ Z)"></button>
+        <button id="redo" data-icon="redo" title="Redo path edit (Ctrl/⌘ Shift Z)"></button>
+        <button id="remove" data-icon="trash" title="Delete selected keys (Delete)"></button>
+        <button id="clear" title="Clear camera path">Clear</button>
+      </div>
+      <div id="rail"><input type="range" id="scrub" aria-label="Camera time" min="0" max="8" step=".01" value="0"><div id="keys"></div></div>
+    </section>
+    <section class="glass track" id="replay" hidden>
+      <div class="row">
+        <button id="clip-play" title="Play replay" data-icon="play"></button>
+        <output id="clip-time"></output>
+        <input id="clip" type="range" min="0" max="1" value="0" aria-label="Replay frame">
+        <button id="live" class="action">Go live</button>
+      </div>
+    </section>
+    <nav class="glass" aria-label="Playback">
+      <button id="reset" title="Reset simulation (R)" data-icon="reset"></button>
+      <button id="play" title="Pause (Space)" data-icon="pause"></button>
+      <select id="speed" aria-label="Playback speed"></select>
+      <i></i>
+      <button id="history" data-icon="history" title="Replay recent frames"></button>
+      <button data-panel="camera" title="Camera and keyframes (C)" data-icon="camera">Camera</button>
+      <button data-panel="layers" title="Debug layers (L)" data-icon="layers">Layers</button>
+      <button data-panel="settings" title="Scene settings" data-icon="settings"></button>
+      <i></i>
+      <button id="record" title="Video settings (V to record)" data-icon="record" aria-controls="video"></button>
+      <button id="full" title="Full screen" data-icon="full"></button>
+    </nav>
+  </footer>
+  <div class="glass" id="video" popover>
+    <h2>Record video</h2>
+    <label>Resolution<select id="resolution">
+      <option value="0">Canvas</option><option value="720">720p</option><option value="1080">1080p</option>
+      <option value="1440">1440p</option><option value="2160">2160p</option>
+    </select></label>
+    <label>Quality<select id="bitrate">
+      <option value="6">6 Mbps</option><option value="12" selected>12 Mbps</option>
+      <option value="24">24 Mbps</option><option value="48">48 Mbps</option>
+    </select></label>
+    <label>Frame rate<select id="fps">
+      <option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option>
+    </select></label>
+    <p id="video-info"></p>
+    <button id="start-video" class="wide action">Start recording <kbd>V</kbd></button>
+  </div>
+</body>
+</html>

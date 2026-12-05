@@ -100,7 +100,7 @@ class ViserPlayViewer:
             raise KeyError(f"Scene has no '{robot_name}' entity. Available entities: {available}") from exc
 
         self._num_envs = int(unwrapped.num_envs)
-        self._robot_view = MjviserRobot(self._robot, self._num_envs)
+        self._robot_view = MjviserRobot(self._robot, self._num_envs, env=unwrapped)
         self._paused = threading.Event()
         # The play loop steps only while this is clear. Hold it until a browser connects.
         self._paused.set()
@@ -492,9 +492,19 @@ class ViserPlayViewer:
         self._last_depth_update = now
 
     def _build_debug_gui(self) -> None:
-        if not self._debug_terms:
+        if not self._debug_terms and not self._robot_view.debug_groups:
             return
         with self._server.gui.add_folder("debug_viz", expand_by_default=False):
+            for label, group in self._robot_view.debug_groups.items():
+                checkbox = self._server.gui.add_checkbox(label, initial_value=False)
+
+                @checkbox.on_update
+                def _(event, index=group) -> None:
+                    scene = self._robot_view.scene
+                    scene.geom_groups_visible[index] = event.target.value
+                    scene._sync_visibilities()
+                    scene.refresh_visualization()
+
             for label, obj in self._debug_terms:
                 checkbox = self._server.gui.add_checkbox(label, initial_value=self._debug_enabled[label])
 

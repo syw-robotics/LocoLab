@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import argparse
-import random
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,7 +26,7 @@ def add_z_rl_args(parser: argparse.ArgumentParser):
     )
     arg_group.add_argument("--run_name", type=str, default=None, help="Run name suffix to the log directory.")
     # -- load arguments
-    arg_group.add_argument("--resume", action="store_true", default=False, help="Whether to resume from a checkpoint.")
+    arg_group.add_argument("--resume", action="store_true", default=None, help="Whether to resume from a checkpoint.")
     arg_group.add_argument("--load_run", type=str, default=None, help="Name of the run folder to resume from.")
     arg_group.add_argument(
         "--checkpoint",
@@ -80,10 +79,12 @@ def update_z_rl_cfg(agent_cfg: ZRlBaseRunnerCfg, args_cli: argparse.Namespace):
         The updated configuration for Z-RL agent based on inputs.
     """
     # override the default configuration with CLI arguments
+    if getattr(args_cli, "device", None) is not None:
+        agent_cfg.device = args_cli.device
     if hasattr(args_cli, "seed") and args_cli.seed is not None:
-        # randomly sample a seed if seed = -1
-        if args_cli.seed == -1:
-            args_cli.seed = random.randint(0, 10000)
+        from isaaclab_rl.entrypoints.common import resolve_seed
+
+        args_cli.seed = resolve_seed(args_cli.seed)
         agent_cfg.seed = args_cli.seed
     if args_cli.resume is not None:
         agent_cfg.resume = args_cli.resume

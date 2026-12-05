@@ -17,6 +17,8 @@ import locolab.tasks.manager_based.locomotion.velocity.mdp as mdp
 from . import (
     JOINT_NAMES,
     ARM_JOINT_NAMES,
+    ARM_SHOULDER_PITCH_JOINT_NAME,
+    ARM_JOINT_NAMES_WO_SHOULDER_PITCH,
     FOOT_LINK_NAMES,
     GAIT_PERIOD,
     HIP_ROLL_JOINT_NAME,
@@ -47,26 +49,24 @@ class FlatRewardsCfg:
 
     # ===== penalty rewards =====
     # -- base --
-    lin_vel_z_l2 = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
-    ang_vel_xy_l2 = RewTerm(
-        func=mdp.ang_vel_xy_l2,
+    pelvis_lin_vel_z_l2 = RewTerm(func=mdp.lin_vel_z_l2, weight=-2.0)
+    torso_ang_vel_xy_l2 = RewTerm(
+        func=mdp.body_ang_vel_xy_w_l2,
         weight=-0.2,
         params={
-            "select_bodies": True,
             "asset_cfg": SceneEntityCfg("robot", body_names=[TORSO_LINK_NAME]),
         },
     )
     pelvis_ang_vel_xy_l2 = RewTerm(func=mdp.ang_vel_xy_l2, weight=-0.05)
     torso_flat_orientation_l2 = RewTerm(
-        func=mdp.flat_orientation_l2,
+        func=mdp.body_flat_orientation_l2,
         weight=-5.0,
         params={
-            "select_bodies": True,
             "asset_cfg": SceneEntityCfg("robot", body_names=[TORSO_LINK_NAME]),
         },
     )
     #  flat_orientation_l2 = RewTerm(func=mdp.flat_orientation_l2, weight=-1.0)
-    base_height = RewTerm(func=mdp.base_height_l2, weight=-10.0, params={"target_height": 0.78})
+    base_height = RewTerm(func=mdp.base_height_l2, weight=-5.0, params={"target_height": 0.78})
 
     # -- joint --
     joint_acc_l2 = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7)
@@ -80,8 +80,13 @@ class FlatRewardsCfg:
     joint_pos_limits = RewTerm(func=mdp.joint_pos_limits, weight=-5.0)
     joint_deviation_arms = RewTerm(
         func=mdp.joint_deviation_l1,
-        weight=-0.1,
-        params={"asset_cfg": SceneEntityCfg("robot", joint_names=ARM_JOINT_NAMES)},
+        weight=-0.2,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=ARM_JOINT_NAMES_WO_SHOULDER_PITCH)},
+    )
+    joint_deviation_shoulder_pitch = RewTerm(
+        func=mdp.joint_deviation_l1,
+        weight=-0.05,
+        params={"asset_cfg": SceneEntityCfg("robot", joint_names=ARM_SHOULDER_PITCH_JOINT_NAME)},
     )
     joint_deviation_waists = RewTerm(
         func=mdp.joint_deviation_l1,
@@ -99,34 +104,20 @@ class FlatRewardsCfg:
         params={"command_name": "base_velocity"},
     )
     # -- action --
-    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.05)
+    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.01)
     #  action_smoothness_l2 = RewTerm(func=mdp.action_smoothness_l2, weight=-0.01)
     # -- feet --
-    #  feet_standing_contact = RewTerm(
-    #      func=mdp.feet_standing_contact,
-    #      weight=-0.5,
-    #      params={
-    #          "command_name": "base_velocity",
-    #          "sensor_cfg": SceneEntityCfg("feet_contact_forces", body_names=FOOT_LINK_NAMES),
-    #      },
-    #  )
-    feet_flight = RewTerm(
-        func=mdp.feet_flight,
+    feet_standing_contact = RewTerm(
+        func=mdp.feet_standing_contact,
         weight=-1.0,
-        params={"sensor_cfg": SceneEntityCfg("feet_contact_forces", body_names=FOOT_LINK_NAMES)},
-    )
-    feet_short_swing = RewTerm(
-        func=mdp.feet_short_swing,
-        weight=-0.5,
         params={
             "command_name": "base_velocity",
             "sensor_cfg": SceneEntityCfg("feet_contact_forces", body_names=FOOT_LINK_NAMES),
-            "min_air_time": 0.20,
         },
     )
     feet_air_time = RewTerm(
         func=mdp.feet_air_time,
-        weight=1.0,
+        weight=0.5,
         params={
             "command_name": "base_velocity",
             "threshold": 0.40,
@@ -152,24 +143,26 @@ class FlatRewardsCfg:
             "sensor_cfg": SceneEntityCfg("feet_contact_forces", body_names=FOOT_LINK_NAMES),
         },
     )
+    feet_soft_landing = RewTerm(
+        func=mdp.feet_soft_landing,
+        weight=-1.0,
+        params={
+            "height_threshold": 0.07,
+            "max_descent_speed": 0.15,
+            "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES),
+        },
+    )
     feet_clearance_flat = RewTerm(
         func=mdp.feet_clearance_flat,
         weight=1.0,
         params={
             "std": 0.05,
             "tanh_mult": 2.0,
-            "target_height": 0.12,
+            # The G1 ankle roll link is about 0.035 m above ground with the foot flat.
+            "target_height": 0.10,
             "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES),
         },
     )
-    #  feet_too_near = RewTerm(
-    #      func=mdp.feet_too_near_bipedal,
-    #      weight=-1.0,
-    #      params={
-    #          "threshold": 0.15,
-    #          "asset_cfg": SceneEntityCfg("robot", body_names=FOOT_LINK_NAMES),
-    #      },
-    #  )
 
     # -- collision --
     undesired_contacts = RewTerm(

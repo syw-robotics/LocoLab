@@ -28,7 +28,7 @@ def export_velocity_deployment(env, path: str | Path, clip_actions: float | None
     robot_name = getattr(robot.cfg, "deployment_robot", None)
     if robot_name is None:
         raise ValueError("The task robot must define deployment_robot.")
-    names = list(action._joint_names)
+    names = list(action.action_names)
     sdk_names = list(robot.cfg.joint_sdk_names)
     if set(names) != set(sdk_names):
         raise ValueError("Velocity deployment requires all SDK joints to be controlled.")

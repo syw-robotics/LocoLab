@@ -6,7 +6,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
+from isaaclab_ov.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
@@ -27,6 +27,7 @@ from locolab.tasks.manager_based.locomotion.velocity.config.unitree_go2.mdp_cfg 
     CommandsCfg,
     EventCfg,
     RoughRewardsCfg,
+    ROUGH_CONTACT_SENSOR_LINK_NAMES,
     PrivObsCfg,
     PropObsCfg,
     RoughCurriculumsCfg,
@@ -88,7 +89,7 @@ class Go2RoughSceneCfg(InteractiveSceneCfg):
         visualizer_cfg=BLUE_RAY_CASTER_MARKER_CFG,
     )
     contact_forces: ContactSensorCfg = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True
+        prim_path=f"{{ENV_REGEX_NS}}/Robot/{ROUGH_CONTACT_SENSOR_LINK_NAMES}", history_length=3, track_air_time=True
     )
     # for foot in ("FL_foot", "FR_foot", "RL_foot", "RR_foot"):
     #     locals()[f"{foot}_height_scanner"] = RayCasterCfg(
@@ -112,9 +113,10 @@ class Go2RoughSceneCfg(InteractiveSceneCfg):
 ##
 @configclass
 class Go2RoughEnvCfg(ManagerBasedRLEnvCfg):
-    """Configuration for the Go2 flat environment."""
+    """Configuration for the Go2 rough environment."""
 
     seed: int = 42
+    patr: bool = False
 
     # Scene settings
     scene: Go2RoughSceneCfg = Go2RoughSceneCfg(num_envs=4096, env_spacing=2.5)
@@ -127,6 +129,11 @@ class Go2RoughEnvCfg(ManagerBasedRLEnvCfg):
     terminations: RoughTerminationsCfg = RoughTerminationsCfg()
     events: EventCfg = EventCfg()
     curriculum: RoughCurriculumsCfg = RoughCurriculumsCfg()
+
+    def enable_patr(self):
+        from locolab.tasks.manager_based.locomotion.velocity.mdp import terrain_levels_patr
+
+        self.curriculum.terrain_levels.func = terrain_levels_patr
 
     def __post_init__(self):
         """Post initialization."""

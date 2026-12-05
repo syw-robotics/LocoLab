@@ -62,7 +62,6 @@ section-order = [
     "omniverse-extensions",
     # Group Isaac Lab extensions together since they are all part of the Isaac Lab project
     "isaaclab",
-    "isaaclab-physx",
     "isaaclab-newton",
     "isaaclab-contrib",
     "isaaclab-rl",
@@ -78,7 +77,6 @@ section-order = [
 # Define what belongs in each custom section
 
 "omniverse-extensions" = [
-    "isaacsim",
     "omni",
     "pxr",
     "carb",
@@ -88,7 +86,6 @@ section-order = [
 ]
 
 "isaaclab" = ["isaaclab"]
-"isaaclab-physx" = ["isaaclab_physx"]
 "isaaclab-newton" = ["isaaclab_newton"]
 "isaaclab-assets" = ["isaaclab_assets"]
 "isaaclab-contrib" = ["isaaclab_contrib"]
@@ -133,10 +130,3 @@ skip = '*.usd,*.usda,*.usdz,*.svg,*.png,_isaac_sim*,*.bib,*.css,*/_build'
 quiet-level = 0
 # the world list should always have words in lower case
 ignore-words-list = "haa,slq,collapsable,buss,reacher,thirdparty"
-
-
-[tool.pytest.ini_options]
-
-markers = [
-    "isaacsim_ci: mark test to run in isaacsim ci",
-]

@@ -52,6 +52,10 @@ class DelayedAction(ActionTerm):
         return self._term.action_dim
 
     @property
+    def action_names(self) -> list[str] | None:
+        return self._term.action_names
+
+    @property
     def raw_actions(self) -> torch.Tensor:
         return self._term.raw_actions
 

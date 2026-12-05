@@ -13,7 +13,7 @@ class TrackingJointPositionAction(EncoderBiasJointPositionAction):
         super().__init__(cfg, env)
         if cfg.use_reference_residual:
             self._motion = env.command_manager.get_term("motion")
-            if self._joint_names != list(self._motion.cfg.joint_names):
+            if self.action_names != list(self._motion.cfg.joint_names):
                 raise ValueError("Reference residual actions must follow the motion joint order.")
 
     def process_actions(self, actions):

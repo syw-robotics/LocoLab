@@ -4,11 +4,12 @@ from pathlib import Path
 
 
 def export_deployment(env, path: str | Path, clip_actions: float | None = None) -> None:
-    if getattr(env.cfg.commands, "motion", None) is not None:
+    commands = getattr(env.cfg, "commands", None)
+    if getattr(commands, "motion", None) is not None:
         from .tracking import export_tracking_deployment
 
         export_tracking_deployment(env, path, clip_actions)
-    elif getattr(env.cfg.commands, "base_velocity", None) is not None:
+    elif getattr(commands, "base_velocity", None) is not None:
         from .velocity import export_velocity_deployment
 
         export_velocity_deployment(env, path, clip_actions)

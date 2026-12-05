@@ -144,3 +144,33 @@ def position_actions(manager):
             params=params,
         )
     return actions
+
+
+@wp.func
+def _reset_position(
+    world: int,
+    raw: wp.array2d(dtype=float),
+    previous: wp.array2d(dtype=float),
+    processed: wp.array2d(dtype=float),
+    delay: wp.array(dtype=wp.int64),
+    history: wp.array3d(dtype=float),
+    low: int,
+    high: int,
+    rng: wp.int32,
+):
+    for j in range(raw.shape[1]):
+        raw[world, j] = 0.0
+        previous[world, j] = 0.0
+    if history.shape[0] > 0:
+        delay[world] = wp.int64(wp.randi(wp.rand_init(rng), low, high + 1))
+        for h in range(history.shape[1]):
+            for j in range(history.shape[2]):
+                history[world, h, j] = processed[world, j]
+
+
+def position_reset(term, action, previous):
+    """Re-prime the physics-step delay line when MDP2 resets a world."""
+    low, high = term.cfg.delay_range if isinstance(term, WarpDelayedAction) else (0, 0)
+    buffers = {name: action.params[name] for name in ("raw", "processed", "delay", "history")}
+    buffers["previous"] = wp.from_torch(previous)
+    return mdp2.Event(mdp2.Term(warp=_reset_position, random=True), params=dict(buffers, low=low, high=high))

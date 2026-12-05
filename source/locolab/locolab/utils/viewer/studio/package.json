@@ -1,0 +1,16 @@
+{
+  "name": "locolab-studio",
+  "private": true,
+  "scripts": {
+    "test": "esbuild path.test.ts scene.test.ts --bundle --platform=node --outdir=node_modules/tests && node node_modules/tests/path.test.js && node node_modules/tests/scene.test.js",
+    "build": "tsc --noEmit --strict --skipLibCheck --moduleResolution bundler --module esnext --target es2022 main.ts && esbuild main.ts --bundle --minify --format=esm --target=es2022 --legal-comments=inline --outfile=node_modules/studio.js && gzip -n -9 -c node_modules/studio.js > studio.js.gz"
+  },
+  "dependencies": {
+    "three": "0.183.2"
+  },
+  "devDependencies": {
+    "@types/three": "0.183.0",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.2"
+  }
+}

@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import MISSING
 from typing import TYPE_CHECKING, Literal
 
-from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
+from isaaclab_ov.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
 import isaaclab.sim as sim_utils
 from isaaclab.terrains.terrain_importer_cfg import (
@@ -49,9 +49,6 @@ class TerrainImporterCfg(_TerrainImporterCfg):
     climb occupy different local regions. Keep :attr:`VirtualObstacleCfg.debug_vis` False in
     training; generation is once, but drawing markers is not free.
     """
-
-    collision_group: int = -1
-    """The collision group of the terrain. Defaults to -1."""
 
     prim_path: str = MISSING
     """The absolute path of the USD terrain prim.

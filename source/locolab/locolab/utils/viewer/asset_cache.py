@@ -23,13 +23,16 @@ class SceneAssetCache:
         self._lock = Lock()
 
     def mesh_reference(self, name: str, mesh) -> bytes:
+        return f"LocoLabGLB1:{self.mesh_url(name, mesh)}".encode("ascii")
+
+    def mesh_url(self, name: str, mesh) -> str:
         glb = mesh.export(file_type="glb")
         path = f"{self._prefix}{hashlib.sha256(glb).hexdigest()}.glb"
         compressed = gzip.compress(glb, compresslevel=3, mtime=0)
         with self._lock:
             # A terrain appearance change replaces the previous version of that node.
             self._assets[name] = (path, compressed)
-        return f"LocoLabGLB1:{path.lstrip('/')}".encode("ascii")
+        return path.lstrip("/")
 
     def respond(self, request: Request) -> Response | None:
         if not request.path.startswith("/_locolab/assets/"):

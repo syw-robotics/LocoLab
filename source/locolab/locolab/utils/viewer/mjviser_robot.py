@@ -48,27 +48,61 @@ def _enabled_collision_links(spawn, link_names: list[str]) -> set[str]:
     return enabled
 
 
-class _RobotMeshApi:
-    """Finish robot meshes before Viser serializes their creation messages."""
+class RobotVisuals:
+    """Recover original DAE materials for both browser renderers."""
 
-    def __init__(self, api, model: mujoco.MjModel, path: Path, asset_cache) -> None:
+    def __init__(self, model: mujoco.MjModel, path: Path) -> None:
         from assetx.conversion.usd.visual_meshes import find_visual_mesh_sources, load_visual_mesh_sources
 
-        self._api = api
-        self._asset_cache = asset_cache
         self._model = model
-        self._body_ids = {model.body(i).name or f"body_{i}": i for i in range(model.nbody)}
         self._dae_scenes = {}
         sidecar = find_visual_mesh_sources(path)
         sources = load_visual_mesh_sources(sidecar) if sidecar is not None else {}
-        self._geom_sources = {}
+        self.geom_sources = {}
         if sources:
             for gid in range(model.ngeom):
                 if model.geom_group[gid] != 0 or model.geom_type[gid] != mujoco.mjtGeom.mjGEOM_MESH:
                     continue
                 name = model.geom(gid).name or model.mesh(int(model.geom_dataid[gid])).name
                 if name in sources:
-                    self._geom_sources[gid] = sources[name]
+                    self.geom_sources[gid] = sources[name]
+
+    def restore(self, group, mesh):
+        model = self._model
+        if not any(gid in self.geom_sources for gid in group):
+            return mesh
+        parts = []
+        for gid in group:
+            source = self.geom_sources.get(gid)
+            if source is None:
+                parts.append(merge_geoms(model, [gid]))
+                continue
+            if source not in self._dae_scenes:
+                self._dae_scenes[source] = trimesh.load(source, force="scene", process=False)
+            part = self._dae_scenes[source].copy()
+            mesh_id = int(model.geom_dataid[gid])
+            part.apply_scale(model.mesh_scale[mesh_id])
+            # MuJoCo folds the mesh's centering/rotation into the geom pose.
+            mesh_frame = np.eye(4)
+            mesh_frame[:3, :3] = SO3(model.mesh_quat[mesh_id]).as_matrix()
+            mesh_frame[:3, 3] = model.mesh_pos[mesh_id]
+            geom_frame = np.eye(4)
+            geom_frame[:3, :3] = SO3(model.geom_quat[gid]).as_matrix()
+            geom_frame[:3, 3] = model.geom_pos[gid]
+            part.apply_transform(geom_frame @ np.linalg.inv(mesh_frame))
+            parts.append(part)
+        return trimesh.scene.scene.append_scenes(parts)
+
+
+class _RobotMeshApi:
+    """Finish robot meshes before Viser serializes their creation messages."""
+
+    def __init__(self, api, model: mujoco.MjModel, path: Path, asset_cache) -> None:
+        self._api = api
+        self._asset_cache = asset_cache
+        self._model = model
+        self._body_ids = {model.body(i).name or f"body_{i}": i for i in range(model.nbody)}
+        self._visuals = RobotVisuals(model, path)
 
     def __getattr__(self, name):
         return getattr(self._api, name)
@@ -100,7 +134,7 @@ class _RobotMeshApi:
                 )
                 part.visual = trimesh.visual.TextureVisuals(material=material)
             return collision
-        if not self._geom_sources:
+        if not self._visuals.geom_sources:
             return mesh
 
         # Restore DAE materials lost in assetx's geometry-only STL conversion.
@@ -111,29 +145,7 @@ class _RobotMeshApi:
             geom_mask &= model.geom_type != mujoco.mjtGeom.mjGEOM_PLANE
         groups = group_geoms_by_visual_compat(model, np.flatnonzero(geom_mask).tolist())
         group = groups[int(sub_idx or 0)]
-        if not any(gid in self._geom_sources for gid in group):
-            return mesh
-        parts = []
-        for gid in group:
-            source = self._geom_sources.get(gid)
-            if source is None:
-                parts.append(merge_geoms(model, [gid]))
-                continue
-            if source not in self._dae_scenes:
-                self._dae_scenes[source] = trimesh.load(source, force="scene", process=False)
-            part = self._dae_scenes[source].copy()
-            mesh_id = int(model.geom_dataid[gid])
-            part.apply_scale(model.mesh_scale[mesh_id])
-            # MuJoCo folds the mesh's centering/rotation into the geom pose.
-            mesh_frame = np.eye(4)
-            mesh_frame[:3, :3] = SO3(model.mesh_quat[mesh_id]).as_matrix()
-            mesh_frame[:3, 3] = model.mesh_pos[mesh_id]
-            geom_frame = np.eye(4)
-            geom_frame[:3, :3] = SO3(model.geom_quat[gid]).as_matrix()
-            geom_frame[:3, 3] = model.geom_pos[gid]
-            part.apply_transform(geom_frame @ np.linalg.inv(mesh_frame))
-            parts.append(part)
-        return trimesh.scene.scene.append_scenes(parts)
+        return self._visuals.restore(group, mesh)
 
 
 class _RobotMeshServer:
@@ -158,7 +170,9 @@ class _RobotScene(ViserMujocoScene):
         meshes, links = visual_meshes(self.mj_model, hull=True)
         by_body = {}
         for mesh, link in zip(meshes, links):
-            by_body.setdefault(int(link) + 1, []).append(mesh)
+            body_id = int(link) + 1
+            if self.mj_model.geom_group[self.mj_model.body_geomadr[body_id]] < 2:
+                by_body.setdefault(body_id, []).append(mesh)
         self._hull_body_meshes = {}
         for body_id, parts in by_body.items():
             mesh = trimesh.util.concatenate(parts)
@@ -169,23 +183,40 @@ class _RobotScene(ViserMujocoScene):
         self._hull_opacity = 1.0
 
 
-class MjviserRobot:
-    """Load/map once, create mesh instances once, then update only body poses."""
+class RobotLinks:
+    """Gather simulated link frames in the display MJCF's body order.
 
-    def __init__(self, robot, num_envs: int) -> None:
+    An optional cfg.extend_viewer_mjcf(env, spec) appends top-level bodies
+    and returns a function mapping an environment slice to their world poses
+    in append order, shaped (envs, bodies, 7) with xyz and xyzw. Appended
+    bodies named debug/<label> are independently switchable replay layers.
+    """
+
+    def __init__(self, robot, *, env=None) -> None:
         self.robot = robot
-        self.visual_hulls = False
-        self.distance_lod = False
-        self._mjcf_path = robot_mjcf_path(robot.cfg)
-        model = load_mjcf_model(self._mjcf_path)
+        self.mjcf_path = robot_mjcf_path(robot.cfg)
+        extend = getattr(getattr(env, "cfg", None), "extend_viewer_mjcf", None)
+        self._extra_poses = None
+        robot_end = None
+
+        def configure(spec):
+            nonlocal robot_end
+            robot_end = len(spec.bodies)
+            self._extra_poses = extend(env, spec)
+
+        model = load_mjcf_model(self.mjcf_path, configure=configure if extend else None)
         self.model = model
+        self.debug_links = {}
+        for i in range(robot_end or model.nbody, model.nbody):
+            name = model.body(i).name
+            if name.startswith("debug/"):
+                self.debug_links[name.removeprefix("debug/")] = i
 
         # Match by name, not order. MuJoCo body 0 is the world, not a robot link.
-        link_names = [model.body(i).name for i in range(1, model.nbody)]
         sim_body_indices = {name: i for i, name in enumerate(robot.body_names)}
-        sim_body_ids = np.full(model.nbody, -1, dtype=np.int64)
+        sim_body_ids = np.full(robot_end or model.nbody, -1, dtype=np.int64)
         body_offsets = np.tile(np.eye(4), (model.nbody, 1, 1))
-        for body_id in range(1, model.nbody):
+        for body_id in range(1, len(sim_body_ids)):
             name = model.body(body_id).name
             if name in sim_body_indices:
                 sim_body_ids[body_id] = sim_body_indices[name]
@@ -202,8 +233,45 @@ class MjviserRobot:
             local[:3, 3] = model.body_pos[body_id]
             body_offsets[body_id] = body_offsets[parent_id] @ local
         self._sim_body_ids = sim_body_ids[1:]
-        self._body_offsets = body_offsets[1:]
+        self.body_offsets = body_offsets[1:]
 
+    def packed_poses(self, selector):
+        """Return xyz and xyzw of the simulated ancestor for each link."""
+        data = self.robot.data
+        position = select_rows(data.body_pos_w, selector)[:, self._sim_body_ids]
+        orientation = select_rows(data.body_quat_w, selector)[:, self._sim_body_ids]
+        if hasattr(position, "detach"):
+            import torch
+
+            cat = torch.cat
+        else:
+            cat = np.concatenate
+        # Keep all link poses in a single GPU-to-CPU transfer.
+        packed = cat((position, orientation), -1)
+        if self._extra_poses is not None:
+            packed = cat((packed, self._extra_poses(selector)), 1)
+        return packed.detach().cpu().numpy() if hasattr(packed, "detach") else packed
+
+    def body_poses(self, selector):
+        """Read world link frames, including fixed links merged by the backend."""
+        packed = self.packed_poses(selector)
+        rotation = SO3(xyzw_to_wxyz(packed[..., 3:])).as_matrix()
+
+        # World pose = simulated ancestor pose × fixed body offset.
+        offset_position = self.body_offsets[:, :3, 3]
+        position = packed[..., :3] + (rotation @ offset_position[..., None])[..., 0]
+        return position, rotation @ self.body_offsets[:, :3, :3]
+
+
+class MjviserRobot(RobotLinks):
+    """Load/map once, create mesh instances once, then update only body poses."""
+
+    def __init__(self, robot, num_envs: int, *, env=None) -> None:
+        super().__init__(robot, env=env)
+        self.visual_hulls = False
+        self.distance_lod = False
+        model = self.model
+        link_names = [model.body(i).name for i in range(1, model.nbody)]
         # Keep all environment slots for mjviser's selection and cached refresh.
         # The world slot stays at the origin with identity rotation.
         self._positions = np.zeros((num_envs, model.nbody, 3))
@@ -212,9 +280,13 @@ class MjviserRobot:
         # Vendor geom groups differ. In this display-only model, 0 = visual and
         # 1 = collision; Isaac's enable overrides determine collision colors.
         collision = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
-        self.has_visual = bool(np.any(~collision))
-        self.has_collision = bool(np.any(collision))
         model.geom_group[:] = collision.astype(np.int32)
+        # Separate debug meshes even when mjviser could batch them with a robot link.
+        self.debug_groups = {name: i for i, name in enumerate(self.debug_links, start=2)}
+        for name, body_id in self.debug_links.items():
+            model.geom_group[model.geom_bodyid == body_id] = self.debug_groups[name]
+        self.has_visual = bool(np.any(model.geom_group == 0))
+        self.has_collision = bool(np.any(model.geom_group == 1))
         enabled = _enabled_collision_links(getattr(robot.cfg, "spawn", None), link_names)
         for geom in np.flatnonzero(collision):
             active = model.body(int(model.geom_bodyid[geom])).name in enabled
@@ -225,7 +297,7 @@ class MjviserRobot:
     def create_scene(self, server: viser.ViserServer, *, asset_cache=None) -> None:
         """Upload geometry and preserve LocoLab's collision-layer appearance."""
         self.scene = _RobotScene(
-            server, self.model, len(self._positions), mjcf_path=self._mjcf_path, asset_cache=asset_cache
+            server, self.model, len(self._positions), mjcf_path=self.mjcf_path, asset_cache=asset_cache
         )
         # Retain mjviser's per-mesh LOD rules so the toggle can restore them.
         self._visual_lods = [
@@ -236,6 +308,7 @@ class MjviserRobot:
         # Terrain and debug overlays live under /fixed_bodies too, so mjviser's
         # camera-tracking offset moves the entire world consistently.
         self.scene.site_groups_visible = [False] * 6
+        self.scene.geom_groups_visible = [False] * 6
         self.set_visibility(self.has_visual, not self.has_visual and self.has_collision, False)
 
     def create_scene_gui(self) -> None:
@@ -277,7 +350,7 @@ class MjviserRobot:
     def set_visibility(self, visual: bool, collision: bool, hull: bool) -> None:
         """Select one shared visual/ghost mesh mode; collision stays independent."""
         self.visual_hulls = hull
-        self.scene.geom_groups_visible = [visual and not hull, collision, False, False, False, False]
+        self.scene.geom_groups_visible[:2] = [visual and not hull, collision]
         # The public hull setter also synchronizes geom/site group visibility.
         self.scene.show_convex_hull = visual and hull
         self.scene.refresh_visualization()
@@ -287,25 +360,6 @@ class MjviserRobot:
         self.distance_lod = enabled
         for handle, lod in self._visual_lods:
             handle.lod = lod if enabled else "off"
-
-    def body_poses(self, selector):
-        """Read world link frames, including fixed links merged by the backend."""
-        data = self.robot.data
-        position = select_rows(data.body_pos_w, selector)[:, self._sim_body_ids]
-        orientation = select_rows(data.body_quat_w, selector)[:, self._sim_body_ids]
-        if hasattr(position, "detach"):
-            import torch
-
-            # Pack position and xyzw quaternion into a single GPU-to-CPU transfer.
-            packed = torch.cat((position, orientation), dim=-1).detach().cpu().numpy()
-        else:
-            packed = np.concatenate((position, orientation), axis=-1)
-        rotation = SO3(xyzw_to_wxyz(packed[..., 3:])).as_matrix()
-
-        # World pose = simulated ancestor pose × fixed body offset.
-        offset_position = self._body_offsets[:, :3, 3]
-        position = packed[..., :3] + (rotation @ offset_position[..., None])[..., 0]
-        return position, rotation @ self._body_offsets[:, :3, :3]
 
     def update(self, selector, env_idx: int, *, capture: bool = False) -> tuple[np.ndarray, np.ndarray] | None:
         """Transfer poses once, including hidden environments when capturing a frame."""

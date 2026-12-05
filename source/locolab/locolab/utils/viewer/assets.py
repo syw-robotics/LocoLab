@@ -34,9 +34,15 @@ def robot_mjcf_path(cfg) -> Path:
     )
 
 
-def load_mjcf_model(path: str | Path) -> mujoco.MjModel:
+def load_mjcf_model(path: str | Path, *, configure=None) -> mujoco.MjModel:
     """Generate hull data for visual-only meshes in this display model too."""
-    spec = mujoco.MjSpec.from_file(str(path))
+    def read_spec():
+        spec = mujoco.MjSpec.from_file(str(path))
+        if configure is not None:
+            configure(spec)
+        return spec
+
+    spec = read_spec()
     original_collision_types = []
     for geom in spec.geoms:
         if geom.type == mujoco.mjtGeom.mjGEOM_MESH:
@@ -46,9 +52,8 @@ def load_mjcf_model(path: str | Path) -> mujoco.MjModel:
     try:
         model = spec.compile()
     except ValueError:
-        # Planar visual meshes cannot form 3D hulls. Retry unchanged; an invalid
-        # source still raises its original error rather than being hidden here.
-        return mujoco.MjModel.from_xml_path(str(path))
+        # Retry without hulls for planar meshes, keeping any task additions.
+        return read_spec().compile()
     # Collision flags are used below to distinguish visual and collision layers.
     for geom, contype in original_collision_types:
         model.geom_contype[geom.id] = contype

@@ -6,7 +6,6 @@
 
 
 
-<!-- [![IsaacSim](https://img.shields.io/badge/IsaacSim-5.1.0-7D828A.svg)](https://docs.omniverse.nvidia.com/isaacsim/latest/overview.html) -->
 [![Isaac Lab](https://img.shields.io/badge/IsaacLab-3.1-6F8575?logo=nvidia&logoColor=white?style=flat-square)](https://isaac-sim.github.io/IsaacLab)
 [![Z RL](https://img.shields.io/badge/Z_RL-Flexible_RL_Lib-9B866B?logo=python&logoColor=white?style=flat-square)](https://github.com/syw-robotics/z_rl)
 
@@ -39,7 +38,7 @@ We introduce **LocoLab**, a RL locomotion **env benchmark** with sim2real robust
 
 ## 📦 Installation
 
-We recommand to use [uv](https://docs.astral.sh/uv/getting-started/installation/), local [Isaac Lab 3.1](https://github.com/isaac-sim/IsaacLab) and [Z-RL](https://github.com/syw-robotics/z_rl), and a compatible NVIDIA GPU/driver ([Isaac Lab requirements](https://isaac-sim.github.io/IsaacLab/main/source/isaaclab/installation.html#installation-system-requirements)). Isaac Sim is optional.
+Use [uv](https://docs.astral.sh/uv/getting-started/installation/), [Isaac Lab 3.1](https://github.com/isaac-sim/IsaacLab) and [Z-RL](https://github.com/syw-robotics/z_rl), and a compatible NVIDIA GPU/driver ([Isaac Lab requirements](https://isaac-sim.github.io/IsaacLab/main/source/isaaclab/installation.html#installation-system-requirements)). This version targets the main branch (tested at `19dd25953fe`), which differs from the v3.1.0 release tag.
 
 Clone [Isaac Lab 3.1](https://github.com/isaac-sim/IsaacLab), [Z-RL](https://github.com/syw-robotics/z_rl), and LocoLab into separate directories. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then create and activate a Python 3.12 environment (or activate an existing one):
 
@@ -52,6 +51,9 @@ source .venv/bin/activate
 cd <path-to-locolab>
 bash install.sh <path-to-isaaclab> <path-to-z_rl>
 
+# Fetch the robot assets required by the task.
+python -m locolab.assets.robots fetch g1  # other robots: go2, go2w, b2, as2
+
 # Verify backend imports and task registration.
 python -c "import ovphysx.types, z_rl, z_rl_loco_lab, locolab; print('Imports OK')"
 python scripts/tools/list_envs.py
@@ -60,7 +62,7 @@ python scripts/tools/list_envs.py
 <details>
 <summary>📄 Extra dependencies</summary>
 
-The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/syw-robotics/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
+The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/btx0424/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
 
 
 | Module | Default install | Add-on |
@@ -68,7 +70,7 @@ The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL 
 | Newton MJWarp and Steel physics + Newton GL viewer | Included by Isaac Lab | |
 | OVPhysX physics + Viser viewer | Included via `ovphysx` / `viser` extras | |
 | OVRTX runtime / Newton RTX viewer | | `--extra ovrtx` |
-| Isaac Sim PhysX / Kit viewer | | `--extra isaacsim` |
+| Video recording | | `--extra video` |
 
 
 Add both optional modules with `--all` (also works on a fresh environment), or install just one extra:
@@ -76,7 +78,7 @@ Add both optional modules with `--all` (also works on a fresh environment), or i
 ```bash
 bash install.sh <path-to-isaaclab> <path-to-z_rl> --all
 
-# Alternatively, add only OVRTX; replace ovrtx with isaacsim or rerun as needed.
+# Alternatively, add only OVRTX; replace ovrtx with video or rerun as needed.
 uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 ```
 
@@ -89,7 +91,7 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 
 ### Train & Play
 
-<!-- **Startup banner:** In an interactive terminal, train/play show a **Loco Lab · train/play** summary while the sim starts. Until `screen.close()`, stdout from Kit and env creation is buffered and then summarized; use **`--info`** to see all of it. -->
+<!-- **Startup banner:** In an interactive terminal, train/play show a **Loco Lab · train/play** summary while the sim starts. Until `screen.close()`, stdout from env creation is buffered and then summarized; use **`--info`** to see all of it. -->
 
 <!-- - **Helpful scripts:** -->
 <!--  -->
@@ -118,19 +120,25 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
     python scripts/z_rl/train.py --task=<TASK_NAME> --num_envs 4096 --max_iterations 100 --physics ovphysx
     ```
 
-    Same flags work with `scripts/rsl_rl/train.py`. Isaac Lab 3.0 no longer accepts `--headless`; omit `--viz` for a headless run. Add `--info` or `--verbose` to see more terminal loggings, this is recommanded when developing.
+    Same flags work with `scripts/rsl_rl/train.py`. Omit `--viz` for a headless run. Add `--info` or `--verbose` to see more terminal loggings, this is recommanded when developing.
 
 - **Playing:**
 
     ```bash
-    python scripts/z_rl/play.py --task=<TASK_NAME>  --num_envs 32 --physics newton_mjwarp --viz newton_gl --realtime
+    python scripts/z_rl/play.py --task=<TASK_NAME>  --num_envs 32 --physics newton_mjwarp --viz newton_gl --real-time
     ```
     
-    Add `--viz <viewer-you-like>` (**newton_gl**, **viser** are light weight; orthers are **rerun**, **newton_rtx**, **kit**: isaacsim_rtx) or `--viser` (locolab native mjviser viewer, you will enjoy it!) to view the policy rollout.
+    - Use `--viser` for a LocoLab mjviser panel. This is light weight and easy to use.
+
+    - Use [`--studio`](source/locolab/locolab/utils/viewer/README.md#locolab-studio) for LocoLab browser playback, which has prettier visual effect.
+
+    - Isaac Lab viewers remain available through `--viz`.
+
+    
 
     **Z-RL train** (see `scripts/z_rl/cli_args.py`): `--resume`, `--load_run`, `--checkpoint`, `--experiment_name`, `--run_name`, `--max_iterations`, `--logger`, `--distributed`, `--teacher_checkpoint` (distillation).
 
-    Z-RL and RSL-RL run directories use `<timestamp>_<resolved-physics>`, with the motion filename stem appended for single-clip tracking. `--run_name` is appended last, after the motion filename: for example, `<timestamp>_newton_mjwarp_walk_trial1`. Automatic PhysX selection is recorded as the actual backend (`ovphysx` or `isaacsim_physx`).
+    Z-RL and RSL-RL run directories use `<timestamp>_<resolved-physics>`, with the motion filename stem appended for single-clip tracking. `--run_name` is appended last, after the motion filename: for example, `<timestamp>_newton_mjwarp_walk_trial1`. The `physx` alias is recorded as `ovphysx`.
 
 - **Preset terrains:**
 
@@ -143,6 +151,7 @@ Installed external projects can use the shared entry points from their own direc
 ```bash
 python -m locolab.entrypoints.z_rl.train --task <TASK_NAME>
 python -m locolab.entrypoints.z_rl.play --task <TASK_NAME> --viser
+python -m locolab.entrypoints.z_rl.play --task <TASK_NAME> --studio
 python -m locolab.entrypoints.rsl_rl.train --task <TASK_NAME>
 python -m locolab.entrypoints.rsl_rl.play --task <PLAY_TASK_NAME> --viser
 ```
@@ -204,7 +213,7 @@ Run scripts from the repository root with the activated Python environment.
 | Path | Purpose |
 |------|---------|
 | `install.sh` | Install the local Isaac Lab, Z-RL and LocoLab stack. |
-| `source/locolab/locolab/entrypoints/` | Shared Z-RL and RSL-RL training, playback and CLI helpers. |
+| `source/locolab/locolab/entrypoints/` | Training and playback entry points in `z_rl/` and `rsl_rl/`. Shared CLI and playback helpers live in `common/`. |
 | `scripts/z_rl/` | Thin entry points for Z-RL. |
 | `scripts/rsl_rl/` | Thin entry points for RSL-RL. |
 <!-- | `scripts/evaluation/` | Velocity and tracking checkpoint evaluation with Z-RL. | -->
@@ -221,18 +230,214 @@ Run `python scripts/z_rl/train.py --help` (or `play.py`) for every flag. The tab
 | `--task` | Registered Gym task id (required). |
 | `--num_envs` | Number of parallel environments. |
 | `--device` | Simulation device, e.g. `cuda:0` or `cpu` (default `cuda:0` on Linux). |
-| `--physics` | Locomotion presets include `newton_mjwarp` (default), `newton_steel`, `physx`, `ovphysx`, and `isaacsim_physx`. See [`physics.py`](source/locolab/locolab/utils/physics.py). |
-| `--mdp_backend torch or warp` | Environment runtime (default `torch`). Warp uses Isaac Lab 3.1 MDP2 with Newton physics. At startup, LocoLab binds supported manager terms to Warp by implementation. New tasks using those terms inherit the conversion. Inspect `env.unwrapped.torch_mdp_terms` for remaining manager computations. External tasks with custom step/reset behavior register their MDP2 environment. |
-| `--viz NAME` / `--visualizer NAME` | Isaac Lab visualizer preset(s). See [**`--viz` presets**](#viz--visualizer-presets) below. Comma-separated names run multiple viewers (e.g. `--viz kit,rerun`). Omit `--viz` for the task default (LocoLab velocity tasks: headless). `--video` still pulls in Kit recording via `viz:kit`. |
-| `--info` | Print startup logs to the terminal and skip hiding them behind the Loco Lab startup banner; also enables INFO-level SimulationApp logging. |
-| `--verbose` | Same banner behavior as `--info`, plus DEBUG-level SimulationApp logs. |
-| `--video` | Record video via Kit (`viz:kit`). |
-| `--video_length` | Steps per recorded clip (play; train also uses `--video_interval`). |
+| `--physics` | Locomotion presets include `newton_mjwarp` (default), `newton_steel`, and `ovphysx` (alias `physx`). See [`physics.py`](source/locolab/locolab/utils/physics.py). |
+| `--mdp_backend torch` / `--mdp_backend mdp2` | Torch managers by default. MDP2 requires Newton and selects native execution or manager compatibility at startup. |
+| `--agent NAME` | Full registry key or a registered short name. For example, Z-RL expands `custom` to `z_rl_custom_cfg_entry_point`. |
+| `--run_timestamp` | Training run folder timestamp. Pass the same value to all distributed ranks. |
+| `--train_env_cfg` | Use the current training configuration for playback. Skip the registered `-Play` variant and play-mode overrides. |
+| `--evaluate` | Score each environment's first episode, print mean return, mean duration and termination percentages, then exit before policy export or interactive playback. |
+| `--real-time` | Pace playback to simulation time. The original `--realtime` spelling still works. |
+| `--viz NAME` / `--visualizer NAME` | Isaac Lab visualizer preset(s). See [**`--viz` presets**](#viz--visualizer-presets) below. Comma-separated names run multiple viewers (e.g. `--viz newton_gl,rerun`). Omit `--viz` for the task default (LocoLab velocity tasks: headless). |
+| `--info` | Show startup logs in the terminal at INFO level. |
+| `--verbose` | Show startup logs in the terminal at DEBUG level. |
+| `--video [SOURCE]` | Use Isaac Lab recording (`--extra video`). Defaults to the first capture-capable viewer or headless Newton GL. Use `--video sensor:NAME` for a scene camera. Environment recorders take precedence. |
+| `--video_length` | Steps per clip. Use `--video_interval` to override the recording interval. Play stops once every recorder finishes its first clip. |
 
 
-A custom reward or termination can register its per-world `@wp.func` with `@warp_for(torch_func)` from `locolab.utils.mdp2.conversion`. Place `@warp_for` above `@wp.func`.
-The converter binds the Warp arguments to named scene fields and term parameters when the environment is built. A plugin command may declare its Warp class through `mdp2_class`.
-That class provides `reseed(seed)` and can expose a stable `mdp2_command_buffer` for observations.
+Use the same task and agent for both runtimes. Omit `--mdp_backend` for Torch or add `--mdp_backend mdp2` for MDP2.
+
+- Registered native and split tasks use their MDP2 entry point directly. External tasks with a custom step or reset register `mdp2_env_entry_point`.
+- For manager tasks, both paths use Isaac Lab's `MDP2RLEnv`. In `native` mode LocoLab converts the manager config into an `mdp2.TaskCfg` and Isaac Lab MDP2 runs the full control step.
+- When a feature needs manager callbacks, LocoLab reports the setting that triggered `mdp2_compat`, such as `env.commands.base_velocity.debug_vis=True`. MDP2 still runs physics, rewards and terminations. Configuration errors and simulation failures propagate.
+- Startup prints the selected path by default. Add `--info` for the remaining Torch terms. See the [MDP2 code guide](source/locolab/locolab/utils/mdp2/README.md) for the upstream classes and LocoLab adapters.
+
+```bash
+python scripts/z_rl/train.py --task Velocity-Flat-Go2 --mdp_backend mdp2
+python scripts/z_rl/play.py --task Velocity-Flat-Go2 --mdp_backend mdp2 --train_env_cfg --evaluate --num_envs 64
+```
+
+<!-- Z-RL and RSL-RL use the registered `-Play` variant when available and apply Isaac Lab's play-mode overrides by default. -->
+<!-- Use `--train_env_cfg` to start from the training task registered in this checkout. Repeat any custom Hydra overrides from -->
+<!-- training. Both modes accept `--evaluate`. For G1 tracking, use `--train_env_cfg` or set a finite `env.episode_length_s` -->
+<!-- because the default playback episode lasts almost indefinitely. -->
+
+<!-- Use `python scripts/tools/random_agent.py --task Velocity-Flat-Go2 --mdp_backend mdp2` to inspect the latest joint position columns and action order without a checkpoint. -->
+
+<!-- Run `python -m pytest -q source/locolab/tests/test_mdp2_env.py` on CUDA to check manager parity and compare captured and eager MDP2 steps. Set `LOCOLAB_TEST_MOTION` to a G1 motion NPZ to include tracking. -->
+
+<!-- ### Build a native MDP2 step from the Go2 manager config -->
+<!--  -->
+<!-- The default headless `Velocity-Flat-Go2` and `Velocity-Rough-Go2` training configs support native execution. -->
+<!-- LocoLab resolves the configured terms and joint order once, then builds an Isaac Lab `mdp2.TaskCfg`. -->
+<!-- MDP2 handles physics, delayed actions, velocity commands, rewards, events, masked resets and observation histories. -->
+<!-- The actor receives 225 values. The critic receives 76 on Flat and 263 on Rough, including 187 height samples. -->
+<!-- Existing symmetry and deployment metadata remain available. -->
+<!--  -->
+<!-- ```bash -->
+<!-- python scripts/z_rl/train.py --task Velocity-Flat-Go2 --mdp_backend mdp2 --info -->
+<!-- python scripts/z_rl/train.py --task Velocity-Rough-Go2 --mdp_backend mdp2 --info -->
+<!-- python scripts/z_rl/play.py --task Velocity-Rough-Go2 --mdp_backend mdp2 --video -->
+<!-- ``` -->
+<!--  -->
+<!-- Rough translates LocoLab's `terrain_levels` into an MDP2 reset event. It uses the outgoing command and distance -->
+<!-- to select the new terrain origin before spawning the robot. Keep `UniformVelocityCommandCfg` for the default -->
+<!-- distribution or use `UniformVelocityCommandByTerrainCfg` with the existing `terrain_groups` overrides. -->
+<!-- Z-RL checkpoints save the native curriculum. Resume with the same environment count to restore per-world levels. -->
+<!-- With a different count, Isaac Lab restores the control step and restarts per-world progress. -->
+<!--  -->
+<!-- For a scheduled reward, use Isaac Lab's `modify_reward_weight` in the manager curriculum. Native MDP2 applies -->
+<!-- the new weight to each world at its first reset after `num_steps`. The manager version changes it globally. -->
+<!-- For rewards without a schedule, call the upstream API on the unwrapped native environment. For example, -->
+<!-- `env.tune("rewards.track_lin_vel_xy_exp.weight", 2.0, worlds=[0, 1])` applies at each selected world's next -->
+<!-- reset. Add `at="step"` for the next control step. Runtime tuning is separate from checkpointed curriculum state. -->
+<!--  -->
+<!-- Native random streams and command timers follow MDP2, so identical seeds can produce different trajectories across runtimes. -->
+<!--  -->
+<!-- Use the same task and environment count to measure the effect. The benchmark reports `native_task` and -->
+<!-- `full_step_graph` separately. A single captured segment can cover only part of a step. -->
+<!--  -->
+<!-- ```bash -->
+<!-- python scripts/validation/benchmark_mdp.py --task Velocity-Flat-Go2 --mdp_backend mdp2 \ -->
+<!--     --num_envs 256 -->
+<!-- ``` -->
+<!--  -->
+<!-- ### PATR terrain reassignment -->
+<!--  -->
+<!-- Set `env.patr=True` to let worlds that mastered their home terrain practice on terrain types with lower -->
+<!-- success rates. Each world keeps its home level while visiting another terrain. Scores use completed -->
+<!-- traversals and give equal weight to sampled tiles within each level. The default curriculum stays unchanged. -->
+<!--  -->
+<!-- ```bash -->
+<!-- python scripts/z_rl/train.py --task Velocity-Rough-Go2 --mdp_backend mdp2 env.patr=True -->
+<!-- python scripts/z_rl/train.py --task Velocity-Mixed-Go2-WalkTurnStand --mdp_backend mdp2 env.patr=True \ -->
+<!--     --num_envs 4096 'env.task.worlds={"walk":2048,"turn":1024,"stand":1024}' \ -->
+<!--     'env.group_decimation={"turn":8,"stand":16}' -->
+<!-- ``` -->
+<!--  -->
+<!-- Rough also accepts the existing `terrain_levels_patr` curriculum term directly. Its parameters control the -->
+<!-- success threshold, reassignment probability, promotion and demotion distances, decay and minimum sample count. -->
+<!-- With `UniformVelocityCommandByTerrainCfg`, command sampling and heading limits follow the assigned terrain. -->
+<!-- In Mixed, only `walk` uses PATR. Turning and standing have no planar travel target. Check -->
+<!-- `walk/Curriculum/terrain_levels/reallocated_fraction` and the per-type `success_rate` and `home` metrics. -->
+<!--  -->
+<!-- For Z-RL resume, keep the same terrain grid, sub-terrain order and group counts to restore assignments and -->
+<!-- tile statistics. Use the same training flags with `--resume`. For playback, omit the curriculum overrides. -->
+<!--  -->
+<!-- ### Native G1 motion tracking -->
+<!--  -->
+<!-- Use the same `Tracking-Flat-G1` configuration for Torch, Warp with managers, or native MDP2. -->
+<!-- The training config supports automatic native conversion. The default layout has -->
+<!-- 151 actor inputs, 289 critic inputs and 29 actions. Pass a converted NPZ file or a directory of clips. -->
+<!--  -->
+<!-- ```bash -->
+<!-- python scripts/z_rl/train.py --task Tracking-Flat-G1 --mdp_backend mdp2 \ -->
+<!--     --motion_file /path/to/motions -->
+<!-- ``` -->
+<!--  -->
+<!-- Set `env.commands.motion.sampling_mode` to `adaptive` (default), `uniform` or `start`. -->
+<!-- Adaptive sampling counts failures on the outgoing frame and excludes timeouts. Start mode cycles -->
+<!-- through clip starts. To provide a sparse reference window, add -->
+<!-- `'env.commands.motion.command_frame_offsets=[-2,0,3]'`. Each offset stays within the current clip. -->
+<!-- Set `env.observations.policy.history_length=3` separately to stack three policy observations. -->
+<!-- Both changes affect the observation layout. Keep the same settings when loading the policy. -->
+<!--  -->
+<!-- A clip change moves the robot to a new reference state and preserves the episode and its observation -->
+<!-- history. An episode reset clears the action history and primes the observation history from the new state. -->
+<!-- Use the manager path for playback with a reference ghost or per-step Python command metrics. -->
+<!-- [>  <] -->
+<!-- ### Custom MDP2 terms -->
+<!--  -->
+<!-- Keep the Torch function in the task config. Register the Warp implementation once in the same module. -->
+<!-- Rewards and terminations take a world index. A vector observation also takes a column index. -->
+<!-- LocoLab infers its width before history stacking and binds scene fields and term parameters at startup. -->
+<!--  -->
+<!-- ```python -->
+<!-- import warp as wp -->
+<!-- from locolab.utils.mdp2.conversion import warp_for -->
+<!--  -->
+<!-- def speed_pair(env, gain): -->
+<!--     return env.scene["robot"].data.joint_vel.torch[:, :2] * gain -->
+<!--  -->
+<!-- @warp_for(speed_pair) -->
+<!-- @wp.func -->
+<!-- def speed_pair_warp(world: int, col: int, joint_vel: wp.array2d(dtype=float), gain: float): -->
+<!--     return joint_vel[world, col] * gain -->
+<!-- ``` -->
+<!--  -->
+<!-- Use `ObservationTermCfg(func=speed_pair, params={"gain": 1.5})` for either runtime. -->
+<!-- An unregistered observation runs through the manager. A plugin command may declare its Warp class through -->
+<!-- `mdp2_class`. That class provides `reseed(seed)` and can expose a stable `mdp2_command_buffer` for observations. -->
+<!--  -->
+<!-- ### Go2 walk and stand with a shared policy -->
+<!--  -->
+<!-- `Velocity-Flat-Go2-WalkStand` uses Isaac Lab's native `mdp2.split` task with the LocoLab Go2 asset. -->
+<!-- It requires Newton and `--mdp_backend mdp2`. The actor and critic both use the upstream 48-value policy input. -->
+<!-- Use its own checkpoints. The standard `Velocity-Flat-Go2` actor has a different observation layout. -->
+<!--  -->
+<!-- ```bash -->
+<!-- # The default split is even. Explicit counts must sum to --num_envs. -->
+<!-- python scripts/z_rl/train.py --task Velocity-Flat-Go2-WalkStand --mdp_backend mdp2 \ -->
+<!--     --num_envs 4096 'env.task.worlds={"walk":3072,"stand":1024}' -->
+<!-- python scripts/z_rl/play.py --task Velocity-Flat-Go2-WalkStand --mdp_backend mdp2 --num_envs 16 --video -->
+<!-- ``` -->
+<!--  -->
+<!-- Training uses one headless Newton simulation per group through `MDP2SplitEnv`. -->
+<!-- By default Z-RL collects one transition per world at each PPO step and logs each group's metrics separately. -->
+<!-- When calling Isaac Lab directly, pass a full action batch to `env.step(actions, groups=["walk"])`. -->
+<!-- Use `env.rows` and `extras["stepped"]` to select fresh results. The next step overwrites these views. -->
+<!--  -->
+<!-- ### Mixed skills and control rates -->
+<!--  -->
+<!-- `Velocity-Mixed-Go2-WalkTurnStand` adds turning in place. Each skill trains on both level and uneven tiles. -->
+<!-- The three groups share the same 48 inputs and 12 actions. Both Go2 split tasks support independent rates. -->
+<!--  -->
+<!-- ```bash -->
+<!-- python scripts/z_rl/train.py --task Velocity-Mixed-Go2-WalkTurnStand --mdp_backend mdp2 \ -->
+<!--     --num_envs 4096 'env.task.worlds={"walk":2048,"turn":1024,"stand":1024}' \ -->
+<!--     'env.group_decimation={"turn":8,"stand":16}' -->
+<!-- ``` -->
+<!--  -->
+<!-- The physics step is 5 ms. Unspecified groups keep `env.decimation` (4 by default). -->
+<!-- Z-RL derives the sampling periods from the relative decimations to keep rollout durations equal. -->
+<!--  -->
+<!-- | Group | Control rate | Actions per world per rollout | Simulated time | PPO samples | -->
+<!-- |---|---:|---:|---:|---:| -->
+<!-- | walk | 50 Hz | 24 | 0.48 s | 49,152 | -->
+<!-- | turn | 25 Hz | 12 | 0.48 s | 12,288 | -->
+<!-- | stand | 12.5 Hz | 6 | 0.48 s | 6,144 | -->
+<!--  -->
+<!-- Override sampling independently with e.g. `'agent.group_periods={"stand":2}'`. This advances stand every -->
+<!-- second tick and all other groups every tick, leaving their physical control rates unchanged. -->
+<!-- Periods must divide `agent.num_steps_per_env` and the total samples must divide evenly across PPO minibatches. -->
+<!-- Independent sampling uses feedforward Z-RL PPO. Each group bootstraps its own trajectory and uses the same -->
+<!-- per-transition gamma and lambda. Only groups that stepped contribute to PPO, normalization and episode counts. -->
+<!--  -->
+<!-- Default playback runs all groups in one `MDP2RLEnv` at a single rate. Omit the training-only `env.group_decimation`. -->
+<!-- Use `env.decimation=8`, for example, to inspect the policy at 25 Hz. ONNX export produces the actor only. -->
+<!-- For headless evaluation at the training rates, pass `--train_env_cfg --evaluate` with the same `env.group_decimation`. -->
+<!-- Each group contributes its own simulated duration. -->
+<!--  -->
+<!-- ```bash -->
+<!-- python scripts/z_rl/play.py --task Velocity-Mixed-Go2-WalkTurnStand --mdp_backend mdp2 --num_envs 12 --video -->
+<!-- ``` -->
+<!--  -->
+<!-- ### Rollout benchmark -->
+<!--  -->
+<!-- Run on an idle GPU. Compare the same task, seed and environment count with observation noise enabled. -->
+<!-- The script reports median control-step latency, world steps per second and peak Torch allocations. -->
+<!-- Newton and Warp also allocate memory outside Torch. `--no_capture` disables only MDP2 graph capture. -->
+<!-- Add `--profile trace.json` to an MDP2 run for separate CUDA event measurements and a Chrome trace. -->
+<!-- The reported stream intervals include nested stages and CPU dispatch gaps. Compare uninstrumented throughput -->
+<!-- on the same task with capture enabled and disabled. -->
+<!--  -->
+<!-- ```bash -->
+<!-- for n in 4096 8192 16384; do -->
+<!--     args=(--task Velocity-Flat-Go2 --num_envs "$n" --seed 42 --physics newton_mjwarp) -->
+<!--     python scripts/validation/benchmark_mdp.py "${args[@]}" --mdp_backend torch -->
+<!--     python scripts/validation/benchmark_mdp.py "${args[@]}" --mdp_backend mdp2 --no_capture -->
+<!--     python scripts/validation/benchmark_mdp.py "${args[@]}" --mdp_backend mdp2 -->
+<!-- done -->
+<!-- ``` -->
 
 ### Play checkpoints trained on a server
 

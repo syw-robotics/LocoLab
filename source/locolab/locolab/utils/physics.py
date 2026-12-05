@@ -16,9 +16,7 @@ from isaaclab_newton.physics import (
     SteelSolverCfg,
 )
 from isaaclab_ov.physics import OvPhysxCfg
-from isaaclab_physx.physics import PhysxCfg
 
-from isaaclab.physics import PhysxAutoCfg
 from isaaclab.utils import configclass
 from isaaclab_tasks.utils import PresetCfg
 
@@ -28,9 +26,8 @@ class LocomotionPhysicsCfg(PresetCfg):
     """Selectable physics backends for the Unitree velocity tasks."""
 
     # physx
-    isaacsim_physx: PhysxCfg = PhysxCfg(gpu_max_rigid_patch_count=2**16)
     ovphysx: OvPhysxCfg = OvPhysxCfg(gpu_max_rigid_patch_count=2**16)
-    physx: PhysxAutoCfg = PhysxAutoCfg(isaacsim_physx=isaacsim_physx, ovphysx=ovphysx)
+    physx: OvPhysxCfg = ovphysx
 
     # newton mjwarp
     newton_mjwarp: NewtonCfg = NewtonCfg(
@@ -42,7 +39,6 @@ class LocomotionPhysicsCfg(PresetCfg):
             integrator="implicitfast",  # "implicitfast" is recommended in mjlab
             ls_iterations=50,
             ccd_iterations=35,
-            ls_parallel=True,
             # Be careful!! 
             # Mujoco contact uses convex hull for contact detection, which is not suitable for rough terrain tasks
             use_mujoco_contacts=False,  # whether to use MuJoCo's internal contact solver
@@ -111,15 +107,14 @@ def set_locomotion_physics(
     expansion of contact detection. ``None`` selects Newton's default pipeline.
 
     Steel's ``margin`` overrides the shape margin. PhysX's patch budget applies
-    to explicit and automatic backends. Call this from ``__post_init__`` to keep
+    to each PhysX preset. Call this from ``__post_init__`` to keep
     the presets selectable via ``--physics``.
     """
     physics = LocomotionPhysicsCfg()
     if physx:
         # Explicit backend names and --physics physx must receive the same budget.
-        for backend in (physics.isaacsim_physx, physics.ovphysx, physics.physx.isaacsim_physx, physics.physx.ovphysx):
-            if backend is not None:
-                backend.gpu_max_rigid_patch_count = physx["rigid_patch_count"]
+        for backend in (physics.ovphysx, physics.physx):
+            backend.gpu_max_rigid_patch_count = physx["rigid_patch_count"]
 
     mjwarp_cfg = physics.newton_mjwarp
     collision_cfg = mjwarp_cfg.collision_cfg

@@ -12,7 +12,7 @@ from isaaclab.utils.warp import ProxyArray
 
 from locolab.tasks.manager_based.locomotion.velocity.mdp import events
 
-from .conversion import _ids
+from ..conversion import _ids
 from .randomization import model_event
 
 _AXES = ("x", "y", "z", "roll", "pitch", "yaw")
@@ -91,8 +91,9 @@ def _event(env, cfg):
         bias = wp.from_torch(env.scene[robot.name].encoder_bias)
         return mdp2.Event(mdp2.Term(warp=_encoder_bias, random=True), params={"bias": bias, "limits": p["bias_range"]})
     if cfg.func in (mdp.reset_joints_by_scale, mdp.reset_joints_by_offset):
+        mode = "scale" if cfg.func is mdp.reset_joints_by_scale else "offset"
         return mdp2.Event(
-            getattr(native, cfg.func.__name__),
+            native.reset_joints,
             inputs={
                 n: getattr(robot, n)
                 for n in ("default_joint_pos", "default_joint_vel", "soft_joint_pos_limits", "soft_joint_vel_limits")
@@ -100,8 +101,7 @@ def _event(env, cfg):
             outputs={"joint_pos": robot.joint_pos, "joint_vel": robot.joint_vel},
             params={
                 "joint_ids": _ids(env.scene[robot.name], asset, "joint", env.device),
-                "position_range": p["position_range"],
-                "velocity_range": p["velocity_range"],
+                mode: (p["position_range"], p["velocity_range"]),
             },
         )
     if type(cfg.func) is mdp.reset_root_state_uniform or cfg.func in (
@@ -129,16 +129,6 @@ def _event(env, cfg):
             params={"limits": limits},
         )
     return model_event(env, cfg)
-
-
-class WarpAssistiveForce(events.apply_assistive_force):
-    """The manager handles the common release step and the composer accepts a Warp force buffer."""
-
-    def _vertical_forces(self, env, force):
-        if not hasattr(self, "_forces"):
-            self._forces = wp.empty((env.num_envs, 1), dtype=wp.vec3, device=env.device)
-        self._forces.fill_(wp.vec3(0.0, 0.0, force))
-        return self._forces
 
 
 class BoundEvent:
@@ -170,8 +160,8 @@ class BoundEvent:
             mask.warp.zero_()
             mask.torch[env_ids] = True
         mdp2.reset(self.mdp, self.state, mask)
-        if self.mdp.reset_writes:
-            env.scene_data.commit(mask.warp, self.mdp.reset_writes)
+        if self.mdp.final_reset_writes:
+            env.scene_data.commit(mask.warp, self.mdp.final_reset_writes)
 
 
 def bind_events(env):

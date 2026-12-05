@@ -13,15 +13,6 @@ from typing import Any
 
 import yaml
 
-try:
-    import omni.client
-except ModuleNotFoundError:
-    pass
-else:
-    # Set this before Isaac Lab imports can initialize OmniClient and start Hub.
-    # Keep errors visible while suppressing its informational and retry-warning logs.
-    omni.client.set_log_level(omni.client.LogLevel.ERROR)
-
 from isaaclab.app.loading_screen import LoadingScreen
 from isaaclab.envs import DirectMARLEnvCfg, ManagerBasedRLEnvCfg
 from isaaclab.renderers.renderer_cfg import RendererCfg
@@ -91,10 +82,10 @@ def apply_motion_file_override(env_cfg: Any, motion_file: str | None) -> None:
 
 
 def set_motion_run_name(env_cfg: Any, agent_cfg: Any, mdp_backend: str = "torch") -> None:
-    """Name a run after physics, optional Warp MDP, motion clip, and custom suffix."""
+    """Name a run after physics, optional MDP backend, motion clip, and custom suffix."""
     parts = [_physics_backend_name(env_cfg.sim.physics)]
-    if mdp_backend == "warp":
-        parts.append("warp")
+    if mdp_backend != "torch":
+        parts.append(mdp_backend)
     motion = getattr(getattr(env_cfg, "commands", None), "motion", None)
     if motion is None:
         source = getattr(env_cfg, "motion_source", None)
@@ -152,10 +143,6 @@ def restore_motion_file(
         action.use_reference_residual = str(saved_action.get("use_reference_residual", False)).lower() == "true"
 
 
-_PHYSICS_ALIASES = {"PhysxCfg": "isaacsim_physx", "OvPhysxCfg": "ovphysx"}
-_RENDERER_ALIASES = {"isaac_rtx": "isaacsim_rtx", "newton_warp": "newton_renderer"}
-
-
 def report_run_summary(
     screen: LoadingScreen,
     args_cli: argparse.Namespace,
@@ -174,11 +161,16 @@ def _summary_fields(args_cli: argparse.Namespace, env_cfg: Any, library: str) ->
     renderer = _first_renderer_name(env_cfg)
     renderer_label = "n/a (no camera sensors)" if renderer is None else renderer
     visualizers = [cfg.backend.visualizer_type for cfg in env_cfg.sim.visualizer_cfgs]
+    if getattr(args_cli, "viser", False):
+        visualizers.append("LocoLab Viser")
+    if getattr(args_cli, "studio", False):
+        visualizers.append("LocoLab Studio")
     num_envs = getattr(args_cli, "num_envs", None) or env_cfg.scene.num_envs
 
     fields = {
         "Task": args_cli.task,
         "Workflow": _workflow_name(env_cfg),
+        "MDP backend": getattr(args_cli, "mdp_backend", "torch"),
         "RL library": library,
         "Physics": _physics_backend_name(env_cfg.sim.physics),
         "Renderer": renderer_label,
@@ -197,14 +189,15 @@ def _workflow_name(env_cfg: Any) -> str:
         return "manager-based"
     if isinstance(env_cfg, DirectMARLEnvCfg):
         return "direct (multi-agent)"
+    from locolab.utils.mdp2.backend import is_native_mdp2
+
+    if is_native_mdp2(env_cfg):
+        return "MDP2"
     return "direct"
 
 
 def _physics_backend_name(physics_cfg: Any) -> str:
     class_name = type(physics_cfg).__name__
-    if class_name in _PHYSICS_ALIASES:
-        return _PHYSICS_ALIASES[class_name]
-
     backend = class_name.removesuffix("Cfg").lower()
     solver_cfg = getattr(physics_cfg, "solver_cfg", None)
     if solver_cfg is None:
@@ -232,5 +225,5 @@ def _renderer_in_container(container: Any) -> str | None:
         if not isinstance(renderer_cfg, RendererCfg):
             continue
         renderer_type = renderer_cfg.renderer_type
-        return _RENDERER_ALIASES.get(renderer_type, renderer_type)
+        return "newton_renderer" if renderer_type == "newton_warp" else renderer_type
     return None

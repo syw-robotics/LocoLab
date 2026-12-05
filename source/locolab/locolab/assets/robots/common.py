@@ -9,13 +9,12 @@
 """Shared robot asset helpers and articulation configuration base classes."""
 
 from isaaclab_newton.sim.schemas import MujocoCollisionCfg, NewtonArticulationCfg
-from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
+from isaaclab_ov.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets.articulation import ArticulationCfg
 from isaaclab.sim.schemas import UsdPhysicsDriveCfg
 from isaaclab.utils import configclass
-
 
 
 def assetx_export_usd_cfg(

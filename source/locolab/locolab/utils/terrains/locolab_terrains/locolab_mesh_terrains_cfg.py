@@ -264,6 +264,13 @@ class MeshStraightGapTerrainCfg(MeshRoughTerrainCfg):
     then extends from the tile edge to the first gap.
     """
 
+    max_island_width_diff: float | None = None
+    """Maximum difference in meters between consecutive islands on each side.
+
+    Applies separately to x-width and sampled y-width. ``None`` samples each
+    island independently.
+    """
+
     island_y_offset_range: tuple[float, float] = (0.0, 0.0)
     """Lateral offset of each island center relative to the corridor, in meters.
 

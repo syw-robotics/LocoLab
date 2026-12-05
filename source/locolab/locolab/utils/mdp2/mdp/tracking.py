@@ -9,7 +9,7 @@ from isaaclab.utils.warp.math import quat_error_magnitude
 
 from locolab.tasks.manager_based.locomotion.tracking.mdp import rewards, terminations
 
-from .commands import WarpMotionCommand
+from .commands.motion import WarpMotionCommand
 
 
 @wp.func

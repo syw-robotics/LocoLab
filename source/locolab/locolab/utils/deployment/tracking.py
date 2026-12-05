@@ -91,7 +91,7 @@ def tracking_deployment_config(env, path: str | Path, clip_actions: float | None
     if action.cfg.asset_name != command.cfg.asset_name:
         raise ValueError("Tracking actions and motion must use the same robot asset.")
     residual = getattr(action.cfg, "use_reference_residual", False)
-    if list(action._joint_names) != names:
+    if list(action.action_names) != names:
         raise ValueError("Tracking action and motion joint orders must match.")
     if not residual and not action.cfg.use_default_offset:
         raise ValueError("Tracking deployment expects actions offset by the default joint pose.")

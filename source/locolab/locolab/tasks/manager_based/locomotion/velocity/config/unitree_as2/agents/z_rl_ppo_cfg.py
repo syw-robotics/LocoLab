@@ -33,8 +33,7 @@ class AS2FlatPPORunnerCfg(ZRlOnPolicyRunnerCfg):
         entropy_coef=0.01,
         learning_rate=1.0e-3,
         max_grad_norm=1.0,
-        optimizer="adamw",
-        use_muon=True,  # using muon seems to accelerate learning convergence
+        optimizer="muon_adamw",  # muon accelerates learning convergence
         use_clipped_value_loss=True,
         schedule="adaptive",
         desired_kl=0.01,

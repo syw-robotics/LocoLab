@@ -26,10 +26,9 @@ class PushDebugVis:
         self.expires = torch.full((env.num_envs,), -1, device=self.robot.device, dtype=torch.long)
         self.episode_start = torch.zeros_like(self.expires)
         self.markers = None
-        self._debug_vis_handle = None
         registry = getattr(getattr(env, "sim", None), "vis_marker_registry", None)
         if registry is not None:
-            self._debug_vis_handle = registry.add_debug_vis_callback(self)
+            registry.add_debug_vis_callback(self)
 
     def set_debug_vis(self, enabled):
         self.debug_vis = enabled
@@ -37,9 +36,9 @@ class PushDebugVis:
             self.params["debug_vis"] = enabled
         registry = getattr(getattr(self.env, "sim", None), "vis_marker_registry", None)
         if registry is not None:
-            if enabled and self._debug_vis_handle is None:
-                self._debug_vis_handle = registry.add_debug_vis_callback(self)
-            elif not enabled:
+            if enabled:
+                registry.add_debug_vis_callback(self)
+            else:
                 registry.clear_debug_vis_callback(self)
         if not enabled:
             self.expires.fill_(-1)

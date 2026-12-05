@@ -2,7 +2,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-"""Keep Kit markers and supply translucent mesh instances to Newton viewers."""
+"""Supply translucent mesh instances to Newton viewers."""
 
 import weakref
 
@@ -28,7 +28,8 @@ class MotionGhostMarkers(VisualizationMarkers):
 
 class _NewtonGhostMarkers(NewtonVisualizationMarkers):
     def __init__(self, cfg, ghost, visible):
-        super().__init__(cfg, visible)
+        # This renderer registers the ghost meshes directly, with per-instance opacity.
+        super().__init__(cfg.replace(markers={}), visible)
         self.ghost = ghost
         self._instance_buffers = {}
         self._visible_viewers = set()
@@ -76,7 +77,9 @@ class _NewtonGhostMarkers(NewtonVisualizationMarkers):
             mesh_name = f"{self.group_id}/meshes/mesh_{index}"
             batch_name = f"{self.group_id}/mesh_{index}"
             registered_key = (id(viewer), mesh_name)
-            if registered_key not in self._registered_meshes:
+            model = self._registered_meshes.get(registered_key)
+            register = model is None or model() is not viewer.model
+            if register:
                 viewer.log_mesh(
                     mesh_name,
                     wp.array(np.asarray(mesh.vertices, dtype=np.float32), dtype=wp.vec3, device=viewer.device),
@@ -88,15 +91,15 @@ class _NewtonGhostMarkers(NewtonVisualizationMarkers):
                     opacity=self.ghost.opacity,
                     hidden=True,
                 )
-                self._registered_meshes.add(registered_key)
+                self._registered_meshes[registered_key] = weakref.ref(viewer.model)
             viewer.log_instances(
                 batch_name,
                 mesh_name,
                 wp.from_torch(transforms[index], dtype=wp.transform),
                 None,
-                buffers[1] if update_style else None,
+                buffers[1] if update_style or register else None,
                 None,
                 hidden=False,
-                opacities=buffers[2] if update_style else None,
+                opacities=buffers[2] if update_style or register else None,
             )
         self._visible_viewers.add(id(viewer))

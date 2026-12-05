@@ -7,7 +7,7 @@
 # Modifications are licensed under BSD-3-Clause.
 
 
-from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
+from isaaclab_ov.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
@@ -15,7 +15,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils import configclass
 
-from locolab.assets.robots.unitree.G1.g1 import G1_SPATIAL_SYMMETRY_MAPPING, UNITREE_G1_29DOF_PELVIS_BASE_CFG  
+from locolab.assets.robots.unitree.G1.g1 import UNITREE_G1_29DOF_PELVIS_BASE_CFG
 from locolab.utils.physics import set_self_collisions, set_locomotion_physics
 from locolab.utils.scene import blue_sky_light_cfg, flat_terrain_visual_material_cfg
 from locolab.utils.terrains import TerrainImporterCfg
@@ -29,6 +29,14 @@ from locolab.tasks.manager_based.locomotion.tracking.config.unitree_g1.mdp_cfg i
     RewardsCfg,
     TerminationsCfg,
 )
+
+
+# Only links with collision geometry on the pelvis-base model contribute to self-contact.
+CONTACT_LINKS = ["pelvis", "torso_link"] + [
+    f"{side}_{joint}_link"
+    for side in ("left", "right")
+    for joint in ("hip_roll", "hip_yaw", "knee", "ankle_roll", "shoulder_yaw", "elbow", "wrist_pitch", "wrist_yaw")
+]
 
 
 @configclass
@@ -57,9 +65,9 @@ class G1TrackingSceneCfg(InteractiveSceneCfg):
     )
     robot: ArticulationCfg = UNITREE_G1_29DOF_PELVIS_BASE_CFG  .replace(prim_path="{ENV_REGEX_NS}/Robot")
     self_collision_contact_forces: ContactSensorCfg = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/.*",
-        # Each filter names one body, as required by ovphysx. Mapping keys cover all G1 links.
-        filter_prim_paths_expr=[f"{{ENV_REGEX_NS}}/Robot/{name}" for name in G1_SPATIAL_SYMMETRY_MAPPING],
+        prim_path=f"{{ENV_REGEX_NS}}/Robot/({'|'.join(CONTACT_LINKS)})",
+        # Each filter names one body, as required by ovphysx.
+        filter_prim_paths_expr=[f"{{ENV_REGEX_NS}}/Robot/{name}" for name in CONTACT_LINKS],
         history_length=4,
     )
     sky_light: AssetBaseCfg = blue_sky_light_cfg()
