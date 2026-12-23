@@ -1,4 +1,4 @@
-import { createScene, decode, defaults, themes, type SceneInfo, type Frame, type Studio, type Theme } from "./scene"
+import { createScene, decode, defaults, markerColor, themes, type SceneInfo, type Frame, type Studio, type Style, type Theme } from "./scene"
 import { cameraEditor } from "./camera"
 
 const $ = (id: string) => document.getElementById(id)!
@@ -17,6 +17,8 @@ const icons: Record<string, string> = {
   stop: "M5 5h14v14H5z",
   full: "M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5",
   trash: "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+  copy: "M9 9h12v12H9zM15 6V3H3v12h3",
+  paste: "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4",
   undo: "M9 5l-5 5 5 5M4 10h10a6 6 0 0 1 6 6v2",
   redo: "M15 5l5 5-5 5M20 10H10a6 6 0 0 0-6 6v2",
 }
@@ -65,6 +67,7 @@ function appearance(studio: Studio, info: SceneInfo, persist: (message: string) 
   const {look, applyAppearance} = studio
   const tone = $("tone") as HTMLSelectElement
   const radius = input("grid-radius")
+  const terrain = input("terrain-color")
   $("grid-row").hidden = !!info.terrain
   $("all-row").hidden = info.count === 1
   function save() {
@@ -121,6 +124,9 @@ function appearance(studio: Studio, info: SceneInfo, persist: (message: string) 
     tone.value = look.tone
     refresh.forEach(show => show())
     input("shadows").checked = look.shadows
+    const colors = themes[look.theme]
+    terrain.value = look.terrainColor ?? "#" + (info.terrain ? colors.floor : colors.center).toString(16).padStart(6, "0")
+    button("terrain-reset").disabled = !look.terrainColor
     input("grid").checked = look.grid
     $("grid-range").hidden = !look.grid
     radius.value = String(look.gridRadius)
@@ -131,7 +137,11 @@ function appearance(studio: Studio, info: SceneInfo, persist: (message: string) 
   radius.oninput = () => { look.gridRadius = radius.valueAsNumber; $("radius-value").textContent = radius.value + " m" }
   radius.onchange = save
   tone.onchange = () => { look.tone = tone.value as typeof look.tone; applyAppearance(); save() }
-  button("restore").onclick = () => { Object.assign(look, defaults); display(); save() }
+  terrain.oninput = () => { look.terrainColor = terrain.value; button("terrain-reset").disabled = false; applyAppearance() }
+  terrain.onchange = save
+  button("terrain-reset").onclick = () => { look.terrainColor = undefined; display(); save() }
+  const reset = () => { Object.assign(look, defaults); display() }
+  button("restore").onclick = () => { reset(); save() }
   for (const name of Object.keys(themes) as Theme[]) {
     const swatch = document.createElement("button")
     swatch.textContent = name
@@ -144,6 +154,7 @@ function appearance(studio: Studio, info: SceneInfo, persist: (message: string) 
     $("themes").append(swatch)
   }
   display()
+  return reset
 }
 
 function recording(studio: Studio, task: string) {
@@ -216,25 +227,95 @@ function recording(studio: Studio, task: string) {
   }
 }
 
+function layerStyle(panel: HTMLElement, layer: SceneInfo["layers"][number], style: Style, save: (patch: object) => void) {
+  const row = document.createElement("div")
+  row.className = "row"
+  const swatches = document.createElement("div")
+  swatches.className = "colors"
+  const colors = Object.entries(layer.colors ?? {})
+  const multi = colors.length > 1
+  const defaults = colors.map(([key, rgb]) => {
+    const color = markerColor(rgb, layer.kind === "velocity", layer.name.includes("height_scan"))
+    return [key, "#" + color.getHexString()] as const
+  })
+  if (!defaults.length) defaults.push(["", layer.ghost ? "#3c9aff" : "#9099aa"])
+  const refresh = defaults.map(([key, original]) => {
+    const input = document.createElement("input")
+    input.type = "color"
+    if (multi) {
+      const label = document.createElement("label")
+      label.textContent = key[0].toUpperCase() + key.slice(1).replaceAll("_", " ")
+      label.append(input)
+      swatches.append(label)
+    } else {
+      input.setAttribute("aria-label", layer.sensor ? "Point color" : "Color")
+      row.append(input)
+    }
+    input.oninput = () => {
+      if (multi) (style.colors ??= {})[key] = input.value
+      else style.color = input.value
+    }
+    input.onchange = () => save(multi ? {colors: style.colors} : {color: style.color})
+    return () => { input.value = style.colors?.[key] ?? style.color ?? original }
+  })
+  if (multi) panel.append(swatches)
+  if (layer.kind !== "push") {
+    row.insertAdjacentHTML("beforeend", '<input type="range" aria-label="Opacity" min="0" max="100"><output></output>')
+    const opacity = row.querySelector<HTMLInputElement>('[type="range"]')!
+    const output = row.querySelector("output")!
+    const show = () => {
+      opacity.value = String(Math.round(style.opacity * 100))
+      output.value = opacity.value + "%"
+    }
+    opacity.oninput = () => { style.opacity = +opacity.value / 100; show() }
+    opacity.onchange = () => save({opacity: style.opacity})
+    refresh.push(show)
+  }
+  panel.append(row)
+  const reset = document.createElement("button")
+  reset.textContent = "Reset"
+  reset.title = "Restore original style"
+  row.append(reset)
+  const display = () => refresh.forEach(show => show())
+  const restore = () => {
+    style.color = style.colors = undefined
+    style.opacity = layer.ghost ? .3 : 1
+    display()
+  }
+  reset.onclick = () => {
+    restore()
+    save({color: null, colors: {}, opacity: style.opacity})
+  }
+  display()
+  return restore
+}
+
 function layers(info: SceneInfo, studio: Studio, send: (msg: string) => void, persist: (msg: string) => void) {
   $("empty").hidden = info.layers.length !== 0
-  return info.layers.map(({name, ghost, sensor}, index) => {
-    const saved = info.layerSettings[name]
-    const style = {visible: false, opacity: saved?.opacity ?? (ghost ? 0.3 : 1), color: saved?.color ?? undefined}
+  return info.layers.map((layer, index) => {
+    const {name, ghost, sensor, kind} = layer
+    const saved = kind === "terrain" ? undefined : info.layerSettings[name]
+    const style: Style = {visible: false, opacity: kind === "push" ? 1 : saved?.opacity ?? (ghost ? 0.3 : 1),
+                          color: saved?.color ?? undefined, colors: saved?.colors}
     studio.styles.set(name, style)
     const panel = document.createElement("div")
     const title = ghost ? "Motion ghost" : name.replace(/^(command|event)\//, "").replaceAll("_", " ")
     const caption = title[0].toUpperCase() + title.slice(1)
     panel.innerHTML = `<label><span></span><input type="checkbox"></label>
-      <div class="row"><input type="color" aria-label="Color"><input type="range" aria-label="Opacity" min="0" max="100">
-      <output></output><button title="Restore original colors">Reset</button></div>
-      <div class="options"></div>`
+      <div class="options"></div><div class="style" hidden></div>`
     panel.querySelector("span")!.textContent = caption
     panel.title = name
-    const [visible, color, opacity] = panel.querySelectorAll("input")
+    const visible = panel.querySelector("input")!
     const options = panel.querySelector<HTMLElement>(".options")!
+    const controls = panel.querySelector<HTMLElement>(".style")!
     visible.setAttribute("aria-label", caption)
     const save = (settings: object) => persist("layer " + index + " " + JSON.stringify(settings))
+    const restore = kind === "terrain" ? undefined : layerStyle(controls, layer, style, save)
+    const switches = new Map<string, HTMLInputElement>()
+    const display = () => {
+      options.hidden = !style.visible || !$("replay").hidden
+      controls.hidden = !style.visible || !!sensor && !switches.get("point_cloud")!.checked
+    }
     const command = (key: string, value: boolean) => {
       if (!$("replay").hidden) return
       send("debug " + index + " " + key + " " + Number(value))
@@ -242,45 +323,27 @@ function layers(info: SceneInfo, studio: Studio, send: (msg: string) => void, pe
     }
     visible.onchange = () => {
       style.visible = visible.checked
+      display()
       command("visible", style.visible)
     }
-    const display = () => {
-      color.value = style.color ?? (ghost ? "#3c9aff" : "#9099aa")
-      opacity.value = String(Math.round(style.opacity * 100))
-      panel.querySelector("output")!.value = opacity.value + "%"
-    }
-    display()
-    panel.querySelector("button")!.onclick = () => {
-      style.color = undefined
-      style.opacity = ghost ? 0.3 : 1
-      display()
-      save({color: null, opacity: style.opacity})
-    }
-    color.oninput = () => style.color = color.value
-    color.onchange = () => save({color: style.color})
-    opacity.oninput = () => {
-      style.opacity = +opacity.value / 100
-      panel.querySelector("output")!.value = opacity.value + "%"
-    }
-    opacity.onchange = () => save({opacity: style.opacity})
-    const switches = new Map<string, HTMLInputElement>()
     if (sensor) {
       for (const key of ["point_cloud", "origin", ...(sensor === "camera" ? ["frustum"] : [])]) {
         const label = document.createElement("label")
         label.textContent = key.replace("_"," ")
         const box = document.createElement("input")
         box.type = "checkbox"
-        box.onchange = () => command(key, box.checked)
+        box.onchange = () => { display(); command(key, box.checked) }
         label.append(box)
         options.append(label)
         switches.set(key, box)
       }
     }
     $("terms").append(panel)
-    return (frame: Frame) => {
-      style.visible = visible.checked = frame.enabled[name]
-      options.hidden = !visible.checked
-      switches.forEach((box, key) => box.checked = frame.sensors[name][key])
+    return (frame?: Frame) => {
+      if (!frame) restore?.()
+      style.visible = visible.checked = frame?.enabled[name] ?? false
+      switches.forEach((box, key) => box.checked = frame?.sensors[name][key] ?? key === "point_cloud")
+      display()
     }
   })
 }
@@ -312,7 +375,11 @@ async function main() {
     socket.send(message)
   }
   button("project").onclick = () => persist("project")
-  appearance(studio, info, persist)
+  button("clear-settings").onclick = () => {
+    const location = button("project").hidden ? "project" : "cache"
+    if (confirm(`Clear saved Scene and Layers for ${info.task} in this ${location}? Camera paths are kept.`)) persist("clear")
+  }
+  const resetScene = appearance(studio, info, persist)
   const send = (msg: string) => { if (socket.readyState === WebSocket.OPEN) socket.send(msg) }
   const sync = layers(info, studio, send, persist)
   let latest: Frame | undefined, prev: Frame | undefined, shown: Frame | undefined
@@ -402,7 +469,11 @@ async function main() {
   }
   socket.onmessage = e => {
     if (typeof e.data === "string") {
-      if (e.data === "project saved") {
+      if (e.data === "cleared") {
+        resetScene()
+        sync.forEach(f => f())
+        feedback.textContent = button("project").hidden ? "Project cleared" : "Cache cleared"
+      } else if (e.data === "project saved") {
         button("project").hidden = true
         feedback.textContent = "Saved to project"
       } else {
@@ -463,4 +534,6 @@ async function main() {
     seek = false
   }
 }
-main().catch(error => { status("Could not open Studio · " + error.message); console.error(error) })
+export { offline } from "./offline"
+
+if (location.hash !== "#offline") main().catch(error => { status("Could not open Studio · " + error.message); console.error(error) })

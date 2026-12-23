@@ -48,6 +48,33 @@ Press **L** and enable the layers you want to capture. Click **Replay recent fra
 to review up to 30 seconds. **Sync to replay** aligns the camera path with playback.
 **Go live** clears the replay.
 
+### Offline video
+
+Capture with Z-RL or RSL-RL in the IsaacLab environment. Set `CKPT` to the policy path.
+
+```bash
+python -m locolab.entrypoints.z_rl.play --task Velocity-Flat-Go2 --checkpoint "$CKPT" \
+    --num_envs 4 --studio-all --studio-layers command/base_velocity --studio-capture 6 --studio-output run.llstudio
+```
+
+The capture contains the scene assets, per-step link poses and reset boundaries. The simulation exits after capture.
+Omit `--studio-all` for environment 0 only. Use `--studio-layers all` or comma-separated Studio layer names
+to record debug draws. Omit the flag to skip debug sampling.
+In `camera.json`, use `"all": false, "env": 2` to isolate one robot or `"all": true` to show all and follow `env`.
+Adjust visibility, opacity, colors and sensor options under `scene.layers`.
+See the [Studio skill](../../../../../.skills/locolab-studio/SKILL.md) for examples and framing guidance.
+
+Rendering needs Playwright, Chromium and FFmpeg with libx264. In a separate render environment,
+install `playwright` and run `python -m playwright install chromium`. From the repository root:
+
+```bash
+PYTHONPATH=source/locolab python -m locolab.utils.viewer.studio_render render run.llstudio --camera camera.json --preview
+PYTHONPATH=source/locolab python -m locolab.utils.viewer.studio_render render run.llstudio --camera camera.json --output demo.mp4
+```
+
+Installing LocoLab registers `locolab-studio` as a shortcut for `python -m locolab.utils.viewer.studio_render`.
+The optional `studio` extra includes Playwright. Use `--resolution 3840x2160 --fps 60` for UHD.
+
 ## Viser
 
 Use `--viser-host` and `--viser-port` to change the bind address and port.

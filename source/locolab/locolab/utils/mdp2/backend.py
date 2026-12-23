@@ -101,7 +101,19 @@ def make_mdp_env(task: str, env_cfg, backend: str):
 
 def _make_manager_env(task, env_cfg):
     """Both LocoLab adapters inherit Isaac Lab's MDP2RLEnv."""
+    from isaaclab_newton.physics import NewtonCollisionPipelineCfg, SteelSolverCfg
+
     from .envs.native import NativeManagerTaskEnv
+
+    if task in ("Velocity-Flat-G1", "Velocity-Rough-Go2W"):
+        physics = env_cfg.sim.physics
+        solver = physics.solver_cfg
+        if isinstance(solver, SteelSolverCfg) and solver.contact_gap_gate is None and physics.collision_cfg is None:
+            # Without gap filtering, each contact in these scenes needs at least one Steel row.
+            # Newton writes the entire contact-force buffer every substep, including unused slots.
+            physics.collision_cfg = NewtonCollisionPipelineCfg(
+                rigid_contact_max=env_cfg.scene.num_envs * solver.articulation_constraint_max
+            )
 
     prefix = f"[MDP2] {task} | Isaac Lab MDP2RLEnv"
     try:

@@ -13,10 +13,11 @@ export interface SceneInfo {
   task: string
   appearance: Partial<typeof defaults>
   project: boolean
-  layerSettings: Record<string, {opacity?: number, color?: string | null}>
+  layerSettings: Record<string, {opacity?: number, color?: string | null, colors?: Record<string, string>}>
   step: number
   speeds: number[]
-  layers: {name: string, ghost: boolean, sensor: string | null, link?: number}[]
+  layers: {name: string, ghost: boolean, sensor: string | null, link?: number,
+           kind?: "terrain" | "velocity" | "push", colors?: Record<string, number[]>}[]
 }
 
 export interface Frame {
@@ -55,9 +56,25 @@ const tones = {Neutral: T.NeutralToneMapping, ACES: T.ACESFilmicToneMapping, Lin
 export const defaults = {
   theme: "Pearl" as Theme, tone: "Neutral" as keyof typeof tones,
   exposure: 1, key: 1, fill: 1, rim: 1, environment: 1, roughness: 0.54, metalness: 0.02,
-  shadows: true, grid: true, gridRadius: 10,
+  shadows: true, grid: true, gridRadius: 10, terrainColor: undefined as string | undefined,
 }
-export type Style = {color?: string, opacity: number, visible: boolean}
+export type Style = {color?: string, colors?: Record<string, string>, opacity: number, visible: boolean}
+
+export function markerColor(rgb: number[], velocity: boolean, scan: boolean) {
+  // Velocity arrows use linear RGB in Viser. The other markers and pickers use sRGB.
+  const color = new T.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255,
+    velocity ? T.LinearSRGBColorSpace : T.SRGBColorSpace)
+  if (scan && color.getHex() === 0x3333e5) color.setHex(0x3467d8)
+  return color
+}
+
+export function layerColor(layer: SceneInfo["layers"][number], name: string, style: Style) {
+  if (layer.kind === "terrain" || layer.sensor && !name.startsWith("/points/", layer.name.length)) return
+  if (!layer.colors) return style.color
+  const key = layer.kind === "velocity" ? name.slice(layer.name.length + 1, name.lastIndexOf("/"))
+                                       : name.slice(name.lastIndexOf("/") + 1)
+  return style.colors?.[key] ?? style.color
+}
 
 const p = new T.Vector3(), q = new T.Quaternion(), s = new T.Vector3()
 const m = new T.Matrix4(), nextP = new T.Vector3(), nextQ = new T.Quaternion()
@@ -120,6 +137,8 @@ function backdrop(scene: T.Scene) {
 
 function floor(scene: T.Scene, size: number, count: number) {
   const plane = new T.PlaneGeometry(220, 220)
+  const surface = new T.Mesh(plane, new T.MeshBasicMaterial({toneMapped: false}))
+  surface.rotation.x = -Math.PI / 2
   const shade = new T.Mesh(plane, new T.ShadowMaterial({depthWrite: false}))
   shade.rotation.x = -Math.PI / 2
   shade.receiveShadow = true
@@ -173,8 +192,8 @@ function floor(scene: T.Scene, size: number, count: number) {
   }), count)
   contacts.frustumCulled = false
   contacts.instanceMatrix.setUsage(T.DynamicDrawUsage)
-  scene.add(shade, contacts, grid)
-  return {grid, shade, contacts}
+  scene.add(surface, shade, contacts, grid)
+  return {surface, grid, shade, contacts}
 }
 
 type Part = {link: number, mesh: T.InstancedMesh}
@@ -387,9 +406,11 @@ export async function createScene(info: SceneInfo) {
     fill.intensity = 1.05 * look.fill
     rim.intensity = (name === "Onyx" ? 1.6 : 1.1) * look.rim
     scene.environmentIntensity = colors.light * look.environment
-    rock.color.set(colors.floor)
+    rock.color.set(look.terrainColor ?? colors.floor)
     scene.fog?.color.set(colors.center)
     if (ground) {
+      ground.surface.visible = !!look.terrainColor
+      ground.surface.material.color.copy(rock.color)
       ground.grid.material.uniforms.ink.value.set(colors.line)
       ground.shade.material.opacity = colors.shade
       ground.contacts.material.uniforms.opacity.value = colors.shade
@@ -430,13 +451,12 @@ export async function createScene(info: SceneInfo) {
       offset += length
       const layer = info.layers.find(l => name === l.name || name.startsWith(l.name + "/"))!
       const style = styles.get(layer.name)!
-      if (!style.visible || style.opacity === 0) continue
-      const velocity = (kind === "shaft" || kind === "head") &&
-        layer.name.startsWith("command/") && layer.name.includes("velocity")
-      // Viser reads batched arrow colors as linear RGB. Picker values are always sRGB.
-      const color = style.color ? new T.Color(style.color) : new T.Color().setRGB(
-        rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, velocity ? T.LinearSRGBColorSpace : T.SRGBColorSpace)
-      const alpha = style.opacity * opacity
+      const alpha = layer.sensor && kind === "lines" ? opacity : style.opacity * opacity
+      if (!style.visible || alpha === 0) continue
+      const velocity = layer.kind === "velocity" && (kind === "shaft" || kind === "head")
+      const scan = kind === "point" && layer.name.includes("height_scan")
+      const override = layerColor(layer, name, style)
+      const color = override ? new T.Color(override) : markerColor(rgb, velocity, scan)
       if (kind === "ghost") {
         if (!ghosts.has(name)) {
           const items = parts(robot.scene, info.count, world, ghostMaterial.clone())
@@ -464,9 +484,7 @@ export async function createScene(info: SceneInfo) {
       }
       const data = frame.data
       let obj = drawings.get(name)
-      const scan = kind === "point" && layer.name.includes("height_scan")
       if (scan) {
-        if (!style.color && color.getHex() === 0x3333e5) color.setHex(0x3467d8)
         if (!(obj instanceof T.Points)) obj = scanPoints()
         const geo = obj.geometry
         if (!geo.attributes.position || geo.attributes.position.array.length < length) {
@@ -595,6 +613,7 @@ export async function createScene(info: SceneInfo) {
     lights.castShadow = look.shadows
     if (ground) {
       ground.shade.position.set(lights.target.position.x, 0, lights.target.position.z)
+      if (ground.surface.visible) ground.surface.position.copy(ground.shade.position)
       ground.shade.visible = ground.contacts.visible = look.shadows
       ground.grid.visible = look.grid
       const u = ground.grid.material.uniforms

@@ -55,14 +55,14 @@ bash install.sh <path-to-isaaclab> <path-to-z_rl>
 python -m locolab.assets.robots fetch g1  # other robots: go2, go2w, b2, as2
 
 # Verify backend imports and task registration.
-python -c "import ovphysx.types, z_rl, z_rl_loco_lab, locolab; print('Imports OK')"
+python -c "import ovphysx.types, z_rl, locolab; print('Imports OK')"
 python scripts/tools/list_envs.py
 ```
 
 <details>
 <summary>📄 Extra dependencies</summary>
 
-The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab and its Z-RL extension in editable mode, including [assetx](https://github.com/btx0424/assetx). `--inexact` retains unrelated packages; conflicting dependency versions may still change.
+The installer uses Isaac Lab's lockfile and installs Z-RL, LocoLab, including [assetx](https://github.com/btx0424/assetx). `--inexact` retains unrelated packages.
 
 
 | Module | Default install | Add-on |
@@ -107,10 +107,6 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 <!--         python scripts/tools/random_agent.py --task=<TASK_NAME> -->
 <!--         ``` -->
 
-    <!-- - Fetch a training logging from remote server: -->
-    <!--     ```bash -->
-    <!--     ./scripts/tools/sync_logs.sh --help  # check this script for usage -->
-    <!--     ``` -->
 
 - **Training:**
 
@@ -143,6 +139,21 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 - **Preset terrains:**
 
     LocoLab provides additional preset terrain types beyond IsaacLab's defaults, including custom height-field and mesh terrains. See the [terrain README](source/locolab/locolab/utils/terrains/locolab_terrains/README.md).
+
+<!-- ### Z-RL PPO acceleration -->
+<!--  -->
+<!-- These are the defaults for the built-in tasks on a single CUDA GPU. -->
+<!--  -->
+<!-- | Model and algorithm | BF16 | CUDA Graph | PPO Loss Fusion | -->
+<!-- |---|---|---|---| -->
+<!-- | MLP with PPO | On | On | On | -->
+<!-- | Go2 MoE with PPO | On | On | On | -->
+<!-- | Go2 LSTM with PPO | On | Off | Off | -->
+<!-- | Go2 MLPEncoder with EncoderEstimationPPO | On | Off | Off | -->
+<!--  -->
+<!-- Try `python scripts/z_rl/train.py --task Velocity-Flat-Go2-ZRL-MoE --num_envs 4096 --physics newton_steel --mdp_backend mdp2`. -->
+<!-- To keep BF16 and CUDA Graph but skip compilation, append `agent.algorithm.use_fused_ppo_loss=False`. -->
+<!-- Fusion adds startup time and can change floating-point rounding. See [support conditions and benchmarks](INFRA_PERFORMANCE.md#z-rl-ppo-加速支持). -->
 
 ### External projects
 

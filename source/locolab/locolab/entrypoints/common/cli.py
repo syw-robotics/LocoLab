@@ -35,6 +35,12 @@ def add_train_args(parser: argparse.ArgumentParser, *, agent_default: str) -> No
 
 def add_play_args(parser: argparse.ArgumentParser, *, agent_default: str) -> None:
     _add_task_args(parser, agent_default, "playback")
+    parser.add_argument(
+        "--studio-capture", type=float, metavar="SECONDS", help="Capture environment 0 for offline Studio rendering and exit."
+    )
+    parser.add_argument("--studio-output", default="rollout.llstudio", help="Destination for --studio-capture.")
+    parser.add_argument("--studio-all", action="store_true", help="Capture all environments instead of environment 0.")
+    parser.add_argument("--studio-layers", metavar="NAMES", help="Capture comma-separated Studio debug layers or 'all'.")
     parser.add_argument("--train_env_cfg", action="store_true", help="Use the training task without play overrides.")
     parser.add_argument("--evaluate", action="store_true", help="Score the first episode of each environment and exit.")
     parser.add_argument("--use_pretrained_checkpoint", action="store_true", help="Use the published checkpoint.")

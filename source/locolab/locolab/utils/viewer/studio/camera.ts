@@ -1,5 +1,5 @@
 import { MathUtils, Spherical, Vector3 } from "three"
-import { cameraPath, type Key } from "./path"
+import { cameraPath, pasteKeys, type Key } from "./path"
 import { curveEditor } from "./curve"
 import { manualCamera } from "./take"
 import type { Studio } from "./scene"
@@ -28,6 +28,7 @@ export function cameraEditor(studio: Studio, task: string, icon: (el: HTMLElemen
   let sample: ReturnType<typeof cameraPath>
   let time = 0, playing = false, seeking = false
   const selection = new Set<Key>()
+  let clipboard: Key[] = []
   let rangeStart: Key | undefined
   const curve = curveEditor(keys, selection, anchor, pick, refreshCurve, save)
   const manual = manualCamera(studio, capture, shots => {
@@ -107,7 +108,7 @@ export function cameraEditor(studio: Studio, task: string, icon: (el: HTMLElemen
     scrub.value = String(time)
     input("time").value = selection.size > 1 ? selection.size + " selected" : time.toFixed(2) + " / " + duration.value + "s"
     add.textContent = key ? "Update key" : "+ Keyframe"
-    button("remove").disabled = !selection.size
+    button("copy").disabled = button("remove").disabled = !selection.size
     curve.select(sample, time)
     keys.forEach((k, i) => track.children[i]?.classList.toggle("selected", selection.has(k)))
   }
@@ -207,6 +208,21 @@ export function cameraEditor(studio: Studio, task: string, icon: (el: HTMLElemen
     else keys.push(capture(time))
     rebuild()
   }
+  button("copy").onclick = () => {
+    clipboard = structuredClone(keys.filter(key => selection.has(key)))
+    button("paste").disabled = false
+    button("paste").title = `Paste ${clipboard.length} at playhead (Ctrl/⌘ V)`
+  }
+  button("paste").onclick = () => {
+    const pasted = pasteKeys(keys, clipboard, time)
+    if (!pasted.length) return alert("Move the playhead earlier. Camera paths are limited to 600 seconds.")
+    const end = pasted.at(-1)!.time
+    if (end > +duration.value) duration.value = String(Math.ceil(end * 100) / 100)
+    rebuild()
+    apply()
+    for (const key of pasted) selection.add(key)
+    display(true)
+  }
   button("remove").onclick = () => {
     keys.splice(0, keys.length, ...keys.filter(key => !selection.has(key)))
     rebuild()
@@ -232,6 +248,13 @@ export function cameraEditor(studio: Studio, task: string, icon: (el: HTMLElemen
         e.target instanceof HTMLInputElement && e.target.type === "number") return
     if (e.ctrlKey || e.metaKey) {
       const key = e.key.toLowerCase()
+      if (!e.shiftKey && (key === "c" || key === "v")) {
+        const action = button(key === "c" ? "copy" : "paste")
+        if (action.disabled) return
+        e.preventDefault()
+        if (!e.repeat) action.click()
+        return
+      }
       if (key !== "z" && key !== "y") return
       e.preventDefault()
       button(key === "y" || e.shiftKey ? "redo" : "undo").click()

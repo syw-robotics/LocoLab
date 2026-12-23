@@ -11,7 +11,6 @@ import errno
 import gzip
 import json
 import os
-import re
 import threading
 from concurrent.futures import Future
 from http import HTTPStatus
@@ -28,54 +27,9 @@ from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Response
 
+from .studio_settings import _appearance, _layer_settings
+
 _WEB = Path(__file__).with_name("studio")
-_RANGES = {
-    "gridRadius": (1, 50),
-    "exposure": (0.25, 2),
-    "key": (0, 2),
-    "fill": (0, 2),
-    "rim": (0, 2),
-    "environment": (0, 2),
-    "roughness": (0, 1),
-    "metalness": (0, 1),
-}
-
-
-def _layer_settings(values):
-    if not isinstance(values, dict):
-        raise ValueError("Expected a layer object")
-    for key, value in values.items():
-        if key in ("visible", "point_cloud", "origin", "frustum") and isinstance(value, bool):
-            continue
-        if key == "opacity" and type(value) in (int, float) and 0 <= value <= 1:
-            continue
-        if key == "color" and (value is None or isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value)):
-            continue
-        raise ValueError(f"Invalid layer setting: {key}")
-    return values
-
-
-def _appearance(data):
-    settings = json.loads(data)
-    if not isinstance(settings, dict):
-        raise ValueError("Expected an appearance object")
-    for key, value in settings.items():
-        if key in _RANGES:
-            low, high = _RANGES[key]
-            if type(value) in (int, float) and low <= value <= high:
-                continue
-        elif key in ("grid", "shadows") and isinstance(value, bool):
-            continue
-        elif key == "theme" and value in ("Pearl", "Onyx", "Sky", "Sand"):
-            continue
-        elif key == "tone" and value in ("Neutral", "ACES", "Linear"):
-            continue
-        elif key == "layers" and isinstance(value, dict):
-            for layer in value.values():
-                _layer_settings(layer)
-            continue
-        raise ValueError(f"Invalid Studio setting: {key}")
-    return settings
 
 
 class StudioServer:
@@ -141,7 +95,7 @@ class StudioServer:
 
     def load_settings(self):
         try:
-            return _appearance(self._settings.read_text(encoding="utf-8"))
+            return _appearance(json.loads(self._settings.read_text(encoding="utf-8")))
         except (OSError, ValueError, RecursionError):
             return {}
 
@@ -150,6 +104,8 @@ class StudioServer:
         path = self._settings
         if command == "project":
             path = self._project
+        elif command == "clear":
+            settings = {}
         elif command.startswith("layer "):
             _, index, data = command.split(" ", 2)
             layers = self._scene.get("layers", ())
@@ -159,7 +115,7 @@ class StudioServer:
             values = _layer_settings(json.loads(data))
             settings.setdefault("layers", {}).setdefault(name, {}).update(values)
         else:
-            scene = _appearance(command.removeprefix("appearance "))
+            scene = _appearance(json.loads(command.removeprefix("appearance ")))
             if "layers" in settings:
                 scene["layers"] = settings["layers"]
             settings = scene
@@ -214,13 +170,17 @@ class StudioServer:
             async for command in socket:
                 if not isinstance(command, str) or command.strip() in ("connected", "disconnected"):
                     continue
-                if command == "project" or command.startswith(("appearance ", "layer ")):
+                if command in ("project", "clear") or command.startswith(("appearance ", "layer ")):
                     try:
                         self._save_settings(command)
                     except (OSError, ValueError):
                         await socket.send("save failed")
                     else:
-                        await socket.send("project saved" if self._settings == self._project else "saved")
+                        if command == "clear":
+                            self.commands.put("clear")
+                            await socket.send("cleared")
+                        else:
+                            await socket.send("project saved" if self._settings == self._project else "saved")
                 else:
                     self.commands.put(command)
         except ConnectionClosed:

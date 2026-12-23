@@ -29,6 +29,7 @@
     <div class="row" id="appearance" hidden>
       <span id="save-status" role="status"></span>
       <button id="project" title="Save Scene and Layers to .locolab/studio in the play directory">Save to project</button>
+      <button id="clear-settings" title="Clear saved Scene and Layers for this task" data-icon="trash">Clear</button>
     </div>
     <div id="settings" hidden>
       <div id="themes"></div>
@@ -43,6 +44,11 @@
       <details id="lights"><summary>Light sources</summary></details>
       <details id="material"><summary>Model material</summary></details>
       <h3>Ground</h3>
+      <div class="row" id="terrain-row">
+        <label for="terrain-color">Terrain color</label>
+        <input type="color" id="terrain-color">
+        <button id="terrain-reset" title="Use the theme's ground color">Reset</button>
+      </div>
       <label>Soft shadows<input type="checkbox" id="shadows" checked></label>
       <div id="grid-row">
         <label>Ground grid<input type="checkbox" id="grid" checked></label>
@@ -94,7 +100,7 @@
         <label for="smoothing">Smoothing<output id="smooth-value" for="smoothing">100%</output></label>
         <input type="range" id="smoothing" min="0" max="100" value="100">
         <label id="sync-row" hidden>Sync to replay<input type="checkbox" id="sync" checked></label>
-        <p id="path-help">Press K to save a key. Ctrl/⌘-click to select multiple keys, Shift-click for a range. Delete removes the selection.</p>
+        <p id="path-help">K saves a key. Ctrl/⌘-click to select, Shift-click for a range. Ctrl/⌘ C copies. Move the playhead and press Ctrl/⌘ V to paste. Delete removes selected keys.</p>
         <p id="take-help" hidden>Move with the mouse or WASD. Q/E lowers or raises the camera. Stop &amp; use replaces the current path. Esc cancels.</p>
       </details>
     </div>
@@ -111,6 +117,8 @@
         <button id="preview" data-icon="play" title="Preview camera path"></button>
         <output id="time"></output>
         <button id="add" class="action" title="Save current camera at playhead (K)">+ Keyframe</button>
+        <button id="copy" data-icon="copy" title="Copy selected keys (Ctrl/⌘ C)" disabled></button>
+        <button id="paste" data-icon="paste" title="Paste keys at playhead (Ctrl/⌘ V)" disabled></button>
         <button id="undo" data-icon="undo" title="Undo path edit (Ctrl/⌘ Z)"></button>
         <button id="redo" data-icon="redo" title="Redo path edit (Ctrl/⌘ Shift Z)"></button>
         <button id="remove" data-icon="trash" title="Delete selected keys (Delete)"></button>

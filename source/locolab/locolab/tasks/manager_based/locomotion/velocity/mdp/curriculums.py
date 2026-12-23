@@ -14,6 +14,7 @@ the curriculum introduced by the function.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -66,30 +67,27 @@ def terrain_levels(
     move_down *= ~move_up
     # update terrain levels
     terrain.update_env_origins(env_ids, move_up, move_down)
-    # compute the mean terrain level
-    terrain_level_all = torch.mean(terrain.terrain_levels.float())
+    levels = terrain.terrain_levels.float()
+    if not log_by_terrain_type:
+        return levels.mean()
 
-    if not log_by_terrain_type:  # return mean terrain level for all terrains
-        return terrain_level_all
-    else:  # return mean terrain level for each terrain type
-        return_dict = {"all": terrain_level_all.item()}
-        env_terrain_indices = getattr(terrain, "env_terrain_indices", None)
-        if env_terrain_indices is not None:
-            for sub_terrain_index, sub_terrain_name in enumerate(terrain.cfg.terrain_generator.sub_terrains.keys()):
-                # Find all environments that belong to this sub_terrain type
-                mask = env_terrain_indices == sub_terrain_index
-                if mask.any():
-                    # Get terrain levels for all environments of this sub_terrain type
-                    selected_levels = terrain.terrain_levels[mask]
-                    return_dict[sub_terrain_name] = torch.mean(selected_levels.float()).item()
-                else:
-                    raise ValueError(f'No environments of terrain "{sub_terrain_name}" found.')
-        else:
-            raise ValueError(
-                "TerrainImporter does not have `env_terrain_indices` variable. This curriculum function requires"
-                " terrain type 'generator' with use_terrain_origins=True."
-            )
-        return return_dict
+    indices = getattr(terrain, "env_terrain_indices", None)
+    if indices is None:
+        raise ValueError(
+            "TerrainImporter does not have `env_terrain_indices` variable. This curriculum function requires"
+            " terrain type 'generator' with use_terrain_origins=True."
+        )
+    # Transfer all log values together instead of synchronizing the GPU per terrain type.
+    names = tuple(terrain.cfg.terrain_generator.sub_terrains)
+    counts = levels.new_zeros(len(names)).index_add_(0, indices, torch.ones_like(levels))
+    sums = levels.new_zeros(len(names)).index_add_(0, indices, levels)
+    overall, *values = torch.cat((levels.mean().view(1), sums / counts)).tolist()
+    logs = {"all": overall}
+    for name, value in zip(names, values):
+        if math.isnan(value):
+            raise ValueError(f'No environments of terrain "{name}" found.')
+        logs[name] = value
+    return logs
 
 
 class terrain_levels_patr(ManagerTermBase):
@@ -226,10 +224,9 @@ def lin_vel_cmd_levels(
     max_ranges_x = max_lin_vel_x_ranges
     max_ranges_y = max_lin_vel_y_ranges
 
-    reward_term = env.reward_manager.get_term_cfg(reward_term_name)
-    reward = torch.mean(env.reward_manager._episode_sums[reward_term_name][env_ids]) / env.max_episode_length_s
-
     if env.common_step_counter % env.max_episode_length == 0:
+        reward_term = env.reward_manager.get_term_cfg(reward_term_name)
+        reward = torch.mean(env.reward_manager._episode_sums[reward_term_name][env_ids]) / env.max_episode_length_s
         if reward > reward_term.weight * percentage_threshold:
             delta_command = torch.tensor([-velocity_step, velocity_step], device=env.device)
             delta_lateral = delta_command if lateral_velocity_step is None else torch.tensor(
@@ -246,7 +243,7 @@ def lin_vel_cmd_levels(
                 max_ranges_y[1],
             ).tolist()
 
-    return torch.tensor(ranges.lin_vel_x[1], device=env.device)
+    return torch.full((), ranges.lin_vel_x[1], device=env.device)
 
 
 @resume_fields("commands.base_velocity.ranges.ang_vel_z")
@@ -269,10 +266,9 @@ def ang_vel_cmd_levels(
     ranges = command_term.cfg.ranges
     max_ranges = max_ang_vel_z_ranges
 
-    reward_term = env.reward_manager.get_term_cfg(reward_term_name)
-    reward = torch.mean(env.reward_manager._episode_sums[reward_term_name][env_ids]) / env.max_episode_length_s
-
     if env.common_step_counter % env.max_episode_length == 0:
+        reward_term = env.reward_manager.get_term_cfg(reward_term_name)
+        reward = torch.mean(env.reward_manager._episode_sums[reward_term_name][env_ids]) / env.max_episode_length_s
         if reward > reward_term.weight * percentage_threshold:
             delta_command = torch.tensor([-velocity_step, velocity_step], device=env.device)
             ranges.ang_vel_z = torch.clamp(
@@ -281,7 +277,7 @@ def ang_vel_cmd_levels(
                 max_ranges[1],
             ).tolist()
 
-    return torch.tensor(ranges.ang_vel_z[1], device=env.device)
+    return torch.full((), ranges.ang_vel_z[1], device=env.device)
 
 
 @resume_fields("events.{event_term_name}.params.velocity_range")
@@ -304,10 +300,9 @@ def push_robot_velocity_levels(
     event_term = env.event_manager.get_term_cfg(event_term_name)
     velocity_range = event_term.params["velocity_range"]
 
-    reward_term = env.reward_manager.get_term_cfg(reward_term_name)
-    reward = torch.mean(env.reward_manager._episode_sums[reward_term_name][env_ids]) / env.max_episode_length_s
-
     if env.common_step_counter % env.max_episode_length == 0:
+        reward_term = env.reward_manager.get_term_cfg(reward_term_name)
+        reward = torch.mean(env.reward_manager._episode_sums[reward_term_name][env_ids]) / env.max_episode_length_s
         if reward > reward_term.weight * percentage_threshold:
             delta_velocity = torch.tensor([-velocity_step, velocity_step], device=env.device)
             for axis, max_range in max_push_velocity_ranges.items():
@@ -317,4 +312,4 @@ def push_robot_velocity_levels(
                     max_range[1],
                 ).tolist()
 
-    return torch.tensor(velocity_range["x"][1], device=env.device)
+    return torch.full((), velocity_range["x"][1], device=env.device)

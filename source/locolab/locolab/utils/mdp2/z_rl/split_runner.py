@@ -64,11 +64,13 @@ def finish_rollout(alg, collectors, obs, rows):
         collector.storage.clear()
     batch = alg.storage
     buffers = [collector.storage for collector in collectors.values()]
-    # Z-RL allocates distribution parameters lazily and replaces advantages during compute_returns.
-    batch.distribution_params = tuple(
-        torch.cat([p.flatten(0, 1) for p in params]).unsqueeze(0)
-        for params in zip(*(buf.distribution_params for buf in buffers))
-    )
+    # Keep the merged distribution buffers at fixed addresses for PPO graph replay.
+    if batch.distribution_params is None:
+        batch.distribution_params = tuple(
+            p.new_empty(1, batch.num_envs, *p.shape[2:]) for p in buffers[0].distribution_params
+        )
+    for dst, *params in zip(batch.distribution_params, *(buf.distribution_params for buf in buffers)):
+        torch.cat([p.flatten(0, 1) for p in params], out=dst[0])
     adv = batch.advantages
     torch.cat([buf.advantages.flatten(0, 1) for buf in buffers], out=adv[0])
     if not alg.normalize_advantage_per_mini_batch:

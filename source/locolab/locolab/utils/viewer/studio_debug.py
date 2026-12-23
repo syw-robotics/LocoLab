@@ -8,7 +8,20 @@ from __future__ import annotations
 
 import numpy as np
 
-from .debug_vis import DebugScene, PushDebugVis, debug_sources, draw_debug, sensor_debug_kind
+from locolab.assets.sensors.volume_points import VolumePoints
+
+from .debug_vis import (
+    _BLUE_RAY_HIT_COLOR,
+    _CURRENT_COLOR,
+    _GOAL_COLOR,
+    DebugScene,
+    PushDebugVis,
+    _marker_color,
+    _sphere_style_from_marker_cfg,
+    debug_sources,
+    draw_debug,
+    sensor_debug_kind,
+)
 from .utils import rotate_wxyz
 
 
@@ -23,6 +36,8 @@ class StudioDebug(DebugScene):
         self.enabled = {}
         self.sensors = {}
         self._batches = {}
+        self._static = {}
+        self._written = 0
         for name, term in self.terms:
             sensor = sensor_debug_kind(term)
             if sensor:
@@ -30,7 +45,26 @@ class StudioDebug(DebugScene):
                 if sensor == "camera":
                     self.sensors[name]["frustum"] = False
             ghost = hasattr(term, "get_motion_ghost")
-            self.layers.append(dict(name=name, ghost=ghost, sensor=sensor))
+            layer = dict(name=name, ghost=ghost, sensor=sensor)
+            if sensor or isinstance(term, VolumePoints):
+                vis = getattr(getattr(term, "cfg", None), "visualizer_cfg", None)
+                if sensor:
+                    names = getattr(vis, "markers", {"hit": None}) if hasattr(term, "get_debug_vis_marker_indices") else ["hit"]
+                    colors = {key: _BLUE_RAY_HIT_COLOR for key in names}
+                else:
+                    colors = {"sphere": (0, 255, 0), "sphere_penetrated": (255, 0, 0)}
+                layer["colors"] = {k: _sphere_style_from_marker_cfg(vis, k, 0, c)[1] for k, c in colors.items()}
+            elif isinstance(term, PushDebugVis):
+                layer["kind"] = "push"
+            elif hasattr(term, "vel_command_b"):
+                layer["kind"] = "velocity"
+                layer["colors"] = {
+                    "goal": _marker_color(term, "goal_vel_visualizer_cfg", _GOAL_COLOR),
+                    "current": _marker_color(term, "current_vel_visualizer_cfg", _CURRENT_COLOR),
+                }
+            elif hasattr(term, "terrain_origins"):
+                layer["kind"] = "terrain"
+            self.layers.append(layer)
             self.enabled[name] = False
             if isinstance(term, PushDebugVis) and term.debug_vis:
                 term.set_debug_vis(False)
@@ -54,11 +88,54 @@ class StudioDebug(DebugScene):
         elif option in self.sensors.get(name, {}):
             self.sensors[name][option] = value
 
+    def reset(self):
+        for index, layer in enumerate(self.layers):
+            self.configure(index, "visible", False)
+            for key in self.sensors.get(layer["name"], {}):
+                self.configure(index, key, key == "point_cloud")
+
     def capture(self, selector):
         if any(self.enabled.values()):
             active = [(name, obj) for name, obj in self.terms if self.enabled[name]]
             draw_debug(self, active, self.enabled, selector, self.sensors)
         return self._batches
+
+    def record(self, count, stream):
+        """Index the float ranges by environment. Static world geometry is written only once."""
+        batches = []
+        for label, term in self.terms:
+            if not self.enabled[label]:
+                continue
+            if label in self._static:
+                batches.extend(self._static[label])
+                continue
+            shared = hasattr(term, "terrain_origins") or hasattr(term, "edges_pyt")
+            # Rays and pushes have variable hit counts. Ghosts can have a per-call display limit.
+            separate = label in self.sensors or isinstance(term, (VolumePoints, PushDebugVis)) or (
+                hasattr(term, "get_motion_ghost") and count > getattr(term.get_motion_ghost(), "max_envs", count)
+            )
+            groups = {}
+            for i in range(count if separate else 1):
+                self._batches = {}
+                selector = slice(i, i + 1) if separate else slice(count)
+                draw_debug(self, [(label, term)], self.enabled, selector, self.sensors)
+                for name, (kind, rgb, opacity, data) in self._batches.items():
+                    if isinstance(term, PushDebugVis):
+                        name = f"{name}/{i}"  # Each push fades independently.
+                    if name not in groups:
+                        groups[name] = (kind, rgb, opacity, [b""] * (count if separate else 1))
+                    groups[name][3][i] = data
+
+            start = len(batches)
+            for name, (kind, rgb, opacity, parts) in groups.items():
+                lengths = [len(part) // 4 for part in parts]
+                if not shared and not separate:
+                    lengths = [lengths[0] // count] * count
+                batches.append((name, kind, rgb, opacity, lengths, self._written // 4))
+                self._written += stream.write(b"".join(parts))
+            if shared:
+                self._static[label] = batches[start:]
+        return batches
 
     def clear(self, label):
         for name in list(self._batches):

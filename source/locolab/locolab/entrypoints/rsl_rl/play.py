@@ -152,6 +152,12 @@ def _play(args_cli, env_cfg, agent_cfg, resume_path, screen):
     # obtain the trained policy for inference
     policy = runner.get_inference_policy(device=env.unwrapped.device)
 
+    if args_cli.studio_capture is not None:
+        from locolab.utils.viewer.studio_play import capture_rollout
+
+        screen.close()
+        return capture_rollout(env, policy, args_cli)
+
     if getattr(args_cli, "evaluate", False):
         from locolab.entrypoints.common.playback import evaluate_policy
 

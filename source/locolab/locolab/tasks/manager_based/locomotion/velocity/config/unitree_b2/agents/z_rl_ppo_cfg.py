@@ -34,6 +34,9 @@ class B2RoughPPOBaseRunnerCfg(ZRlOnPolicyRunnerCfg):
         learning_rate=1.0e-3,
         max_grad_norm=1.0,
         optimizer="muon_adamw",  # muon accelerates learning convergence
+        use_cuda_graph=True,
+        use_mixed_precision=True,
+        use_fused_ppo_loss=True,
         use_clipped_value_loss=True,
         schedule="adaptive",
         desired_kl=0.01,

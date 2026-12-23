@@ -17,6 +17,7 @@ from ..mdp.actions import WarpDelayedAction
 from ..mdp.events import BoundEvent
 from ..mdp.observations import WarpObservationManager
 from .base import ManagerTermsEnv
+from .mesh_queries import install_mesh_queries
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,7 @@ class ManagerTaskMDP2Env(ManagerTermsEnv):
     def _build(self, task, previous=None):
         self.cfg.task = self._manager_task(previous)
         super()._build(self.cfg.task)
+        install_mesh_queries(self.sim.backend_manager.backend)
 
     @property
     def _simulate_capturable(self):

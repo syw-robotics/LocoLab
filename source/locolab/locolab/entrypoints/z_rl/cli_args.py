@@ -81,6 +81,13 @@ def update_z_rl_cfg(agent_cfg: ZRlBaseRunnerCfg, args_cli: argparse.Namespace):
     # override the default configuration with CLI arguments
     if getattr(args_cli, "device", None) is not None:
         agent_cfg.device = args_cli.device
+    if getattr(getattr(agent_cfg, "algorithm", None), "use_cuda_graph", False) and (
+        not str(agent_cfg.device).startswith("cuda")
+        or getattr(args_cli, "distributed", False)
+        or getattr(agent_cfg, "torch_compile_mode", None) is not None
+    ):
+        print("[Z-RL] Disabling PPO CUDA Graph. Capture requires a single GPU and torch_compile_mode=None.")
+        agent_cfg.algorithm.use_cuda_graph = False
     if hasattr(args_cli, "seed") and args_cli.seed is not None:
         from isaaclab_rl.entrypoints.common import resolve_seed
 

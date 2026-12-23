@@ -52,10 +52,16 @@ setup(
             "utils/deployment/templates/*.yaml",
             "utils/deployment/templates/*/*.yaml",
             "utils/deployment/templates/*/*.md",
+            "utils/viewer/studio/index.html",
+            "utils/viewer/studio/studio.css",
+            "utils/viewer/studio/studio.js.gz",
+            "utils/viewer/studio/THREE-LICENSE.txt",
         ],
     },
     python_requires=">=3.10",
+    extras_require={"studio": ["playwright"]},
     entry_points={
+        "console_scripts": ["locolab-studio = locolab.utils.viewer.studio_render:main"],
         "locolab.tasks": [
             "locolab = locolab.tasks",
         ],
@@ -64,9 +70,6 @@ setup(
         "Natural Language :: English",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
-        "Isaac Sim :: 4.5.0",
-        "Isaac Sim :: 5.0.0",
-        "Isaac Sim :: 5.1.0",
     ],
     zip_safe=False,
 )

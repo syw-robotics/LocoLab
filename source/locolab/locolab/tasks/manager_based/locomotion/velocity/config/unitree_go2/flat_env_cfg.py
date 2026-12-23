@@ -141,7 +141,7 @@ class Go2FlatEnvCfg(ManagerBasedRLEnvCfg):
         # update sensor update periods
         # we tick all the sensors based on the smallest update period (physics update period)
         self.scene.contact_forces.update_period = self.sim.dt
-        # disable self collisions for flat terrain
+
 
 @configclass
 class Go2FlatEnvCfg_PLAY(Go2FlatEnvCfg):

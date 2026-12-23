@@ -1,7 +1,26 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import * as T from "three"
-import {parts, styleDebugMaterial} from "./scene"
+import {layerColor, parts, styleDebugMaterial} from "./scene"
+
+test("goal and current velocity overrides follow both halves of each arrow", () => {
+  const layer = {name: "command/base", kind: "velocity" as const, ghost: false, sensor: null}
+  const colors = {goal: "#abcdef", current: "#123456"}
+  const style = {visible: true, opacity: .5, colors}
+  for (const part of ["shaft", "head"]) {
+    assert.equal(layerColor({...layer, colors: {goal: [], current: []}}, "command/base/goal/" + part, style), colors.goal)
+    assert.equal(layerColor({...layer, colors: {goal: [], current: []}}, "command/base/current/" + part, style), colors.current)
+  }
+})
+
+test("a saved color cannot recolor terrain or sensor reference axes", () => {
+  const terrain = {name: "floor", kind: "terrain" as const, ghost: false, sensor: null}
+  const sensor = {name: "ray", ghost: false, sensor: "ray"}
+  const style = {visible: true, opacity: .5, color: "#123456"}
+  assert.equal(layerColor(terrain, "floor/origin/0", style), undefined)
+  assert.equal(layerColor(sensor, "ray/origin/1", style), undefined)
+  assert.equal(layerColor(sensor, "ray/points/hit", style), style.color)
+})
 
 test("first opacity edit switches an opaque debug link to a transparent shader", () => {
   const original = new T.MeshStandardMaterial({vertexColors: true})

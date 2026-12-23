@@ -10,6 +10,15 @@ export interface Key {
   relative: boolean
 }
 
+// The clipboard is in timeline order. Preserve spacing, even after a duration change.
+export function pasteKeys(keys: Key[], clipboard: Key[], time: number) {
+  const pasted = clipboard.map(k => ({...k, target: [...k.target], time: time + (k.time - clipboard[0].time)}))
+  if (pasted.at(-1)!.time > 600) return []
+  const keep = keys.filter(k => !pasted.some(p => Math.abs(k.time - p.time) < .005))
+  keys.splice(0, keys.length, ...keep, ...pasted)
+  return pasted
+}
+
 // Match velocity across unevenly spaced keys without overshooting a zoom or a hold.
 function tangent(left: number, right: number) {
   return left * right > 0 ? 2 * left * right / (left + right) : 0

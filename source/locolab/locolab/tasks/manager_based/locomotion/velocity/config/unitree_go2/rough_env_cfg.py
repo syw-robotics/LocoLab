@@ -189,16 +189,3 @@ class Go2RoughEnvCfg_PLAY(Go2RoughEnvCfg):
         self.scene.height_scanner.debug_vis = True
 
         self.curriculum.terrain_levels.params["log_by_terrain_type"] = False
-
-
-@configclass
-class Go2RoughExtraObsHistotyEnvCfg(Go2RoughEnvCfg):
-  def __post_init__(self):
-      super().__post_init__()
-      self.observations.policy.history_length += 1
-
-@configclass
-class Go2RoughExtraObsHistotyEnvCfg_PLAY(Go2RoughEnvCfg_PLAY):
-  def __post_init__(self):
-      super().__post_init__()
-      self.observations.policy.history_length += 1

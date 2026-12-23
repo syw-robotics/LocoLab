@@ -7,8 +7,13 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 import time
+from contextlib import closing, nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import trimesh
@@ -56,6 +61,83 @@ def _visual_scene(links):
     if not scene.geometry:
         raise ValueError("Studio needs visible link geometry in the robot MJCF.")
     return scene
+
+
+def _poses(links, selector, merged):
+    if not merged:
+        return links.packed_poses(selector)
+    pos, rot = links.body_poses(selector)
+    return np.concatenate((pos, SO3.from_matrix(rot).wxyz[..., [1, 2, 3, 0]]), axis=-1)
+
+
+def capture_rollout(env, policy, args):
+    """Sample every policy tick, including both endpoints for interpolation."""
+    import torch
+
+    path = Path(args.studio_output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(env), torch.inference_mode(), TemporaryDirectory(dir=path.parent) as temp:
+        sim = env.unwrapped
+        if getattr(sim, "sim", None) is None:
+            raise ValueError("Studio capture needs a single scene. Omit --train_env_cfg for split tasks.")
+        links = RobotLinks(sim.scene["robot"], env=sim)
+        merged = not np.all(links.body_offsets == np.eye(4))
+        model = links.model
+        terrain = getattr(getattr(sim.scene, "terrain", None), "terrain_mesh", None)
+        dt = float(sim.step_dt)
+        frames = math.ceil(args.studio_capture / dt) + 1
+        count = int(sim.num_envs) if args.studio_all else 1
+        poses = np.empty((frames, count, model.nbody - 1, 7), dtype="<f4")
+        cuts = [[] for _ in range(count)]
+        layers = [dict(name=name, link=i - 1) for name, i in links.debug_links.items()]
+        debug = None
+        if args.studio_layers:
+            debug = StudioDebug(env, links.debug_links)
+            names = set(debug.enabled)
+            selected = names if args.studio_layers == "all" else {s.strip() for s in args.studio_layers.split(",")}
+            if selected - names:
+                raise ValueError(f"Unknown Studio layers {sorted(selected - names)}. Available: {sorted(names)}")
+            for index, layer in enumerate(debug.layers):
+                name = layer["name"]
+                if name in selected:
+                    debug.configure(index, "visible", True)
+                    for option in debug.sensors.get(name, {}):
+                        debug.configure(index, option, True)
+            layers = [layer for layer in debug.layers if debug.enabled[layer["name"]] or "link" in layer]
+
+        recording = Path(temp) / "capture.llstudio"
+        with ZipFile(recording, "x") as archive:
+            archive.writestr("robot.glb", _visual_scene(links).export(file_type="glb"))
+            if terrain is not None:
+                archive.writestr("terrain.glb", terrain.export(file_type="glb"))
+            obs = env.get_observations()
+            batches = []
+            with archive.open("debug.bin", "w", force_zip64=True) if debug else nullcontext() as stream:
+                for i in range(frames):
+                    if i:
+                        if not sim.sim.is_running():
+                            raise RuntimeError("Simulation stopped before Studio capture finished.")
+                        obs, _, dones, _ = env.step(policy(obs))
+                        policy.reset(dones)
+                        for idx in np.flatnonzero(as_numpy(dones, slice(count))):
+                            cuts[idx].append(i)
+                    poses[i] = _poses(links, slice(count), merged)
+                    if debug:
+                        batches.append(debug.record(count, stream))
+            if debug:
+                archive.writestr("debug.json", json.dumps(batches), compress_type=ZIP_DEFLATED)
+            scene = dict(
+                task=args.task, step=dt, duration=args.studio_capture, cuts=cuts[0] if count == 1 else cuts,
+                links=model.nbody - 1, linkNames=[model.body(i).name for i in range(1, model.nbody)],
+                extent=float(model.stat.extent), count=count,
+                gridEnv=_grid_env(getattr(sim.scene, "env_origins", None)) if terrain is None and count > 1 else None,
+                layers=layers, enabled=debug.enabled if debug else {},
+                robot="robot.glb", terrain="terrain.glb" if terrain is not None else None,
+            )
+            archive.writestr("scene.json", json.dumps(scene))
+            archive.writestr("motion.bin", poses.tobytes())
+        path.hardlink_to(recording)
+        print(f"[Studio] Captured {count} environments, {frames} samples and {sum(map(len, cuts))} resets in {path.resolve()}")
 
 
 class StudioPlayViewer:
@@ -126,6 +208,8 @@ class StudioPlayViewer:
                     self._index = int(index)
                 case ["all", value]:
                     self._all = value == "1"
+                case ["clear"]:
+                    self._debug.reset()
                 case ["debug", index, option, value] if index.isdecimal():
                     self._debug.configure(int(index), option, value == "1")
         if reset:
@@ -138,11 +222,7 @@ class StudioPlayViewer:
 
     def _frame(self):
         selector = slice(None) if self._all else slice(self._index, self._index + 1)
-        if self._merged:
-            pos, rot = self._links.body_poses(selector)
-            poses = np.concatenate((pos, SO3.from_matrix(rot).wxyz[..., [1, 2, 3, 0]]), axis=-1)
-        else:
-            poses = self._links.packed_poses(selector)
+        poses = _poses(self._links, selector, self._merged)
         batches = self._debug.capture(selector)
         meta = dict(
             tick=self._tick,

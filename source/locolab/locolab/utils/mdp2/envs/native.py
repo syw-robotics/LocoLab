@@ -16,12 +16,8 @@ from ..mdp.commands.velocity import WarpTerrainVelocityCommand, WarpUniformVeloc
 from ..mdp.curriculums import bind_curricula, terrain_log_weights
 from ..mdp.events import _event
 from ..mdp.observations import WarpObservationManager, has_native_observation
-from .base import ManagerTermsEnv
-
-
-def _terms(cfg):
-    if cfg is not None:
-        yield from (cfg if isinstance(cfg, dict) else vars(cfg)).items()
+from .base import ManagerTermsEnv, _terms
+from .mesh_queries import install_mesh_queries
 
 
 class NativeManagerTaskEnv(ManagerTermsEnv):
@@ -45,7 +41,9 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
                 raise UnsupportedNativeTerm(f"env.rewards.{name} has no registered Warp implementation.")
         for group, observations in _terms(cfg.observations):
             for name, term in _terms(observations):
-                if isinstance(term, ObservationTermCfg) and not has_native_observation(term.func):
+                if not isinstance(term, ObservationTermCfg):
+                    continue
+                if not has_native_observation(term.func):
                     raise UnsupportedNativeTerm(f"env.observations.{group}.{name} has no native MDP2 implementation.")
         super().__init__(cfg, **kwargs)
 
@@ -126,6 +124,7 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
         self._scanners = {sensor for sensors in self.observation_manager._ray_sensors.values() for sensor in sensors}
         self.cfg.task = replace(task, commands=commands, observations=self.observation_manager.native_groups)
         super()._build(self.cfg.task)
+        install_mesh_queries(self.sim.backend_manager.backend)
         self._levels = self._level_means = None
         if levels is not None:
             key, name, by_type = levels

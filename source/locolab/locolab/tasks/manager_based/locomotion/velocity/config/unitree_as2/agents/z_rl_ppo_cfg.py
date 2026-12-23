@@ -34,6 +34,9 @@ class AS2FlatPPORunnerCfg(ZRlOnPolicyRunnerCfg):
         learning_rate=1.0e-3,
         max_grad_norm=1.0,
         optimizer="muon_adamw",  # muon accelerates learning convergence
+        use_cuda_graph=True,
+        use_mixed_precision=True,
+        use_fused_ppo_loss=True,
         use_clipped_value_loss=True,
         schedule="adaptive",
         desired_kl=0.01,
@@ -49,9 +52,11 @@ class AS2FlatPPORunnerCfg(ZRlOnPolicyRunnerCfg):
         activation="elu",
         obs_normalization=True,
         distribution_cfg=ZRlMLPModelCfg.GaussianDistributionCfg(init_std=1.0),
+        init_weights=0.01,  # Use orthogonal init, which helps symmetry learning
     )
     critic = ZRlMLPModelCfg(
         hidden_dims=[512, 256, 128],
         activation="elu",
         obs_normalization=True,
+        init_weights=0.01,  # Use orthogonal init, which helps symmetry learning
     )

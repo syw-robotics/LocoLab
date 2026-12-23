@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import argparse
+import math
+from pathlib import Path
 
 
 class _IdlePlayViewer:
@@ -62,7 +64,17 @@ def prepare_play_viewer(args, env_cfg) -> None:
 
     Call this after the play config is finalized and before ``gym.make``.
     """
-    if not (getattr(args, "viser", False) or getattr(args, "studio", False)):
+    capture = getattr(args, "studio_capture", None)
+    if capture is None and (getattr(args, "studio_all", False) or getattr(args, "studio_layers", None)):
+        raise ValueError("--studio-all and --studio-layers require --studio-capture.")
+    if capture is not None:
+        if not math.isfinite(capture) or capture <= 0:
+            raise ValueError("--studio-capture needs a positive duration in seconds.")
+        if any(getattr(args, name, False) for name in ("studio", "viser", "evaluate", "video")):
+            raise ValueError("--studio-capture runs separately from --studio, --viser, --evaluate and --video.")
+        if Path(args.studio_output).exists():
+            raise FileExistsError(f"Choose a new --studio-output. Already exists: {args.studio_output}")
+    elif not (getattr(args, "viser", False) or getattr(args, "studio", False)):
         return
     from .terrain import retain_terrain_mesh_for_viewer
 

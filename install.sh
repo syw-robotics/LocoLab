@@ -54,14 +54,13 @@ fi
 # Use Isaac Lab's lockfile without rewriting it, retaining unrelated installed packages.
 uv sync --project "$1" --active --inexact --locked "${extras[@]}"
 
-# Install the supplied Z-RL checkout, LocoLab, and its extension in editable mode with dependencies.
+# Install the supplied Z-RL checkout and LocoLab in editable mode with dependencies.
 # Keep the locked viewer stack, including Isaac Lab's override of Viser's websockets upper bound.
 uv pip install --python "$VIRTUAL_ENV/bin/python" \
     --overrides <(uv pip freeze --python "$VIRTUAL_ENV/bin/python" | grep -E '^(viser|websockets)==') \
     'nodeenv>=1.9.1,<2' \
     -e "$2" \
-    -e "$repo_root/source/locolab" \
-    -e "$repo_root/source/z_rl_loco_lab"
+    -e "$repo_root/source/locolab"
 
 # Build the Viser frontend fixes once, outside the simulation runtime.
 "$VIRTUAL_ENV/bin/python" "$repo_root/scripts/tools/patch_viser.py"

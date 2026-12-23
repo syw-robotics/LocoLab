@@ -12,9 +12,11 @@ from isaaclab.managers import (
     ActionManager,
     CommandManager,
     EventManager,
+    ObservationTermCfg,
     RewardManager,
     TerminationManager,
 )
+from isaaclab.sensors import RayCasterCfg
 from isaaclab.utils.string import string_to_callable
 
 from locolab.tasks.manager_based.locomotion.velocity.mdp import terminations as velocity_dones
@@ -29,12 +31,40 @@ from ..mdp.commands.velocity import (
     WarpUniformVelocityCommand,
 )
 from ..mdp.events import bind_events
+from .height_scanner import ControlStepRayCaster
 
 _COMMANDS = {
     MotionCommand: WarpMotionCommand,
     UniformVelocityCommand: WarpUniformVelocityCommand,
     UniformVelocityCommandByTerrain: WarpTerrainVelocityCommand,
 }
+
+
+def _terms(cfg):
+    if cfg is not None:
+        yield from (cfg if isinstance(cfg, dict) else vars(cfg)).items()
+
+
+def configure_height_scanner(cfg):
+    scan = getattr(cfg.scene, "height_scanner", None)
+    if (
+        type(scan) is RayCasterCfg
+        and scan.class_type == RayCasterCfg().class_type
+        and cfg.scene.lazy_sensor_update
+        and not scan.debug_vis
+        and scan.global_world_only
+        and scan.mesh_prim_paths == ["/World/ground"]
+        and scan.update_period == cfg.decimation * cfg.sim.dt
+        and any(
+            isinstance(term, ObservationTermCfg)
+            and term.func is mdp.height_scan
+            and term.params["sensor_cfg"].name == "height_scanner"
+            for _, group in _terms(cfg.observations)
+            for _, term in _terms(group)
+        )
+    ):
+        cfg.scene = copy.copy(cfg.scene)
+        cfg.scene.height_scanner = scan.replace(class_type=ControlStepRayCaster)
 
 
 def _with_warp_terms(cfg, implementations):
@@ -59,7 +89,16 @@ class ManagerTermsEnv(MDP2RLEnv):
         runtime = copy.copy(cfg)
         for key, value in vars(MDP2RLEnvCfg()).items():
             vars(runtime).setdefault(key, value)
+        configure_height_scanner(runtime)
         super().__init__(runtime, **kwargs)
+        scanner = self.scene.sensors.get("height_scanner")
+        self._control_scanner = scanner if isinstance(scanner, ControlStepRayCaster) else None
+
+    def _simulate(self):
+        super()._simulate()
+        # Fused rewards and final observations read bound buffers directly, before reset.
+        if self._control_scanner is not None:
+            _ = self._control_scanner.data
 
     def _manager_task(self, previous):
         if previous is not None:
