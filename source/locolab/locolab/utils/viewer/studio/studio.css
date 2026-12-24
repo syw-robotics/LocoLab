@@ -115,6 +115,7 @@ aside summary { cursor: pointer; font-size: 13px; }
 #settings .row h3 { margin: 0; }
 #settings summary { line-height: 34px; }
 #settings .slider { display: grid; align-items: center; gap: 8px; grid-template-columns: 82px 1fr 48px; }
+#grid-spacing .slider { grid-template-columns: 94px 1fr 48px; }
 #settings .slider label { min-height: 32px; }
 #settings .slider input[type="number"] { width: 100%; box-sizing: border-box; text-align: right; font-variant-numeric: tabular-nums; }
 #settings .slider input::-webkit-inner-spin-button { appearance: none; }
@@ -159,7 +160,7 @@ body.clean header, body.clean footer, body.clean aside { display: none; }
   #time, #clip-time { font-size: 10px; }
 }
 @media (max-width: 460px) {
-  #path > .row { flex-wrap: wrap; }
-  #time { flex: 1 0 calc(100% - 146px); }
-  #path button[data-icon] { min-width: 34px; }
+  #path:not([inert]) > .row { display: grid; grid-template-columns: repeat(6, 1fr); }
+  #time { grid-column: span 3; }
+  #add { grid-column: span 2; }
 }

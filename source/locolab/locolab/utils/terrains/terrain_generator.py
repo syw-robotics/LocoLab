@@ -36,12 +36,25 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _merge_terrain_meshes(meshes):
+    """Trimesh keeps a face attribute only when every input defines it."""
+    has_ceiling = any("is_ceiling" in mesh.face_attributes for mesh in meshes)
+    for mesh in meshes:
+        mesh.face_attributes.setdefault("exclude_virtual_obstacle", np.zeros(len(mesh.faces), dtype=bool))
+        if has_ceiling and "is_ceiling" not in mesh.face_attributes:
+            mesh.face_attributes["is_ceiling"] = np.zeros(len(mesh.faces), dtype=bool)
+    return trimesh.util.concatenate(meshes)
+
+
 def _make_terrain_seam(
     mesh_a: trimesh.Trimesh, mesh_b: trimesh.Trimesh, axis: int, position: float
 ) -> trimesh.Trimesh | None:
     """Join the exposed heights of two tile edges without closing the space above them."""
     def boundary_edges(mesh):
-        triangles = mesh.triangles[mesh.face_normals[:, 2] > 1e-6]
+        surface = mesh.face_normals[:, 2] > 1e-6
+        if "is_ceiling" in mesh.face_attributes:
+            surface &= ~mesh.face_attributes["is_ceiling"]
+        triangles = mesh.triangles[surface]
         on_edge = np.isclose(triangles[:, :, axis], position, atol=1e-6, rtol=0.0)
         selected = on_edge.sum(axis=1) == 2
         edges = triangles[selected][on_edge[selected]].reshape(-1, 2, 3)[:, :, [1 - axis, 2]]
@@ -241,9 +254,7 @@ class TerrainGenerator:
         # add a border around the terrains
         self._add_terrain_border()
         # combine all the sub-terrains into a single mesh
-        for mesh in self.terrain_meshes:
-            mesh.face_attributes.setdefault("exclude_virtual_obstacle", np.zeros(len(mesh.faces), dtype=bool))
-        self.terrain_mesh = trimesh.util.concatenate(self.terrain_meshes)
+        self.terrain_mesh = _merge_terrain_meshes(self.terrain_meshes)
 
         # color the terrain mesh
         if self.cfg.color_scheme == "height":
@@ -483,22 +494,21 @@ class TerrainGenerator:
         sub_terrain_obj_filename = os.path.join(sub_terrain_cache_dir, "mesh.obj")
         sub_terrain_csv_filename = os.path.join(sub_terrain_cache_dir, "origin.csv")
         sub_terrain_meta_filename = os.path.join(sub_terrain_cache_dir, "cfg.yaml")
-        sub_terrain_exclusion_filename = os.path.join(sub_terrain_cache_dir, "exclude_virtual_obstacle.npy")
+        attributes_path = os.path.join(sub_terrain_cache_dir, "face_attributes.npz")
 
         # check if hash exists - if true, load the mesh and origin and return
-        if self.cfg.use_cache and os.path.exists(sub_terrain_obj_filename) and os.path.exists(sub_terrain_exclusion_filename):
+        if self.cfg.use_cache and os.path.exists(sub_terrain_obj_filename) and os.path.exists(attributes_path):
             # load existing mesh
             mesh = trimesh.load_mesh(sub_terrain_obj_filename, process=False)
-            mesh.face_attributes["exclude_virtual_obstacle"] = np.load(sub_terrain_exclusion_filename)
+            with np.load(attributes_path) as attributes:
+                mesh.face_attributes.update(attributes)
             origin = np.loadtxt(sub_terrain_csv_filename, delimiter=",")
             # return the generated mesh
             return mesh, origin
 
         # generate the terrain
         meshes, origin = cfg.function(difficulty, cfg)
-        for mesh in meshes:
-            mesh.face_attributes.setdefault("exclude_virtual_obstacle", np.zeros(len(mesh.faces), dtype=bool))
-        mesh = trimesh.util.concatenate(meshes)
+        mesh = _merge_terrain_meshes(meshes)
         # offset mesh such that they are in their center
         transform = np.eye(4)
         transform[0:2, -1] = -cfg.size[0] * 0.5, -cfg.size[1] * 0.5
@@ -512,7 +522,7 @@ class TerrainGenerator:
             os.makedirs(sub_terrain_cache_dir, exist_ok=True)
             # save the data
             mesh.export(sub_terrain_obj_filename)
-            np.save(sub_terrain_exclusion_filename, mesh.face_attributes["exclude_virtual_obstacle"])
+            np.savez(attributes_path, **mesh.face_attributes)
             np.savetxt(sub_terrain_csv_filename, origin, delimiter=",", header="x,y,z")
             dump_yaml(sub_terrain_meta_filename, cfg)
         # return the generated mesh

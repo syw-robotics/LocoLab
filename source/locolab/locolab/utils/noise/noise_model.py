@@ -606,7 +606,16 @@ class GaussianBlurNoiseModel(ImageNoiseModel):
         data_nchw = data.permute(0, 3, 1, 2)
         padding = cfg.kernel_size // 2
         padded = F.pad(data_nchw, (padding, padding, padding, padding), mode="reflect")
-        blurred = F.conv2d(padded, kernel, groups=channels)
+        if data.is_cuda and data.dtype == torch.float32 and channels == 1 and cfg.kernel_size == 3:
+            # Asynchronous depth cameras change batch size every step. Avoid a cuDNN plan per size.
+            h, w = data.shape[1:3]
+            weights = kernel.flatten()
+            blurred = padded[:, :, :h, :w] * weights[0]
+            for k in range(1, 9):
+                i, j = divmod(k, 3)
+                blurred.addcmul_(padded[:, :, i : i + h, j : j + w], weights[k])
+        else:
+            blurred = F.conv2d(padded, kernel, groups=channels)
         return blurred.permute(0, 2, 3, 1)
 
     def _get_kernel(self, channels: int, dtype: torch.dtype) -> torch.Tensor:

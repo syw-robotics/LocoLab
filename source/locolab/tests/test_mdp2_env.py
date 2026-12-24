@@ -39,7 +39,7 @@ def _warp_speed_pair(world: int, column: int, joint_vel: wp.array2d(dtype=float)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises CUDA graph replay on Newton")
-@pytest.mark.parametrize("task", ["Velocity-Flat-Go2", "Tracking-Flat-G1"])
+@pytest.mark.parametrize("task", ["Velocity-Flat-Go2", "Velocity-Flat-Go2W", "Velocity-Flat-G1", "Tracking-Flat-G1"])
 def test_warp_manager_lifecycle(task, monkeypatch):
     import locolab.tasks  # noqa: F401
 
@@ -85,7 +85,9 @@ def test_warp_manager_lifecycle(task, monkeypatch):
                     expected = outer.action_history[torch.arange(env.num_envs, device=env.device), outer.delay_steps]
                 if hasattr(inner, "_encoder_bias"):
                     expected = expected - inner._encoder_bias[:, inner._joint_ids]
-                torch.testing.assert_close(inner._asset.data.joint_pos_target.torch[:, inner._joint_ids], expected)
+                targets = inner._asset.actuators.target_command
+                target = targets.velocity if name == "wheel_vel" else targets.position
+                torch.testing.assert_close(target.torch[:, inner._joint_ids], expected)
         original_reset(env, mask)
         if mask is env._resets:
             reference.reset(mask.torch.nonzero().flatten())
@@ -219,6 +221,45 @@ def test_manager_capture():
     run = MDP2RLEnvCfg(sim=cfg.sim, scene=cfg.scene, seed=cfg.seed, decimation=cfg.decimation, task=mdp2.TaskCfg())
     with launch_simulation(cfg, Namespace()), torch.inference_mode():
         verify_capture(CheckedEnv, run, num_steps=8)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises G1 schedules across graph replays")
+def test_native_g1_velocity_schedule():
+    import locolab.tasks  # noqa: F401
+
+    task = "Velocity-Flat-G1"
+    cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=["physics=newton_steel"])
+    cfg.scene.num_envs = 8
+    cfg.episode_length_s = 0.08
+    cfg.events.assistive_force.interval_range_s = (0.04, 0.04)
+    cfg.events.assistive_force.params["decay_steps"] = 6
+    with launch_simulation(cfg, Namespace()), torch.inference_mode():
+        env = make_mdp_env(task, cfg, "mdp2")
+        try:
+            assert env.native_task
+            env.reset(seed=42)
+            action = torch.zeros(env.action_space.shape, device=env.device)
+            composer = env.scene["robot"].permanent_wrench_composer
+            for step in range(1, 8):
+                if step == 4:
+                    # Only the outgoing episode should contribute to the curriculum decision.
+                    env.episode_length_buf.zero_()
+                    env.episode_length_buf[0] = env.max_episode_length - 1
+                    env._episode_rewards.fill_(-100.0)
+                    env._episode_rewards[:, 0] = 100.0
+                *_, info = env.step(action)
+                forces, _, _ = composer.get_forces_and_torques()
+                total = wp.to_torch(forces).norm(dim=-1).sum(1)
+                torch.testing.assert_close(total, torch.full_like(total, 300 - 100 * (step // 2)), atol=1e-4, rtol=1e-5)
+                assert env.common_step_counter == step
+                assert info["log"]["Curriculum/lin_vel_cmd_levels"].item() == pytest.approx(0.5 if step < 4 else 0.6)
+            assert env.is_captured
+            bounds = env.cfg.task.commands["base_velocity"].params["bounds"].numpy()
+            assert bounds[0, :3, 1] == pytest.approx([0.6, 0.3, 0.6])
+            limits = env.cfg.task.events["push_robot_by_setting_velocity"].params["limits"].numpy()
+            assert limits[0, :2, 1] == pytest.approx([0.2, 0.2])
+        finally:
+            env.close()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Compares Newton terrain scans across partial resets")
@@ -384,7 +425,14 @@ def test_mixed_groups_control_intervals(patr):
     not torch.cuda.is_available(), reason="Compares the compiled manager task with native eager execution"
 )
 @pytest.mark.parametrize(
-    "task_name, patr", [("Velocity-Flat-Go2", False), ("Velocity-Rough-Go2", False), ("Velocity-Rough-Go2", True)]
+    "task_name, patr",
+    [
+        ("Velocity-Flat-Go2", False),
+        ("Velocity-Rough-Go2", False),
+        ("Velocity-Rough-Go2", True),
+        ("Velocity-Flat-Go2W", False),
+        ("Velocity-Rough-Go2W", False),
+    ],
 )
 def test_native_velocity_from_manager(task_name, patr):
     import locolab.tasks  # noqa: F401
@@ -393,10 +441,11 @@ def test_native_velocity_from_manager(task_name, patr):
     from locolab.utils.mdp2.envs.native import NativeManagerTaskEnv
 
     cfg, _ = resolve_task_config(task_name, "z_rl_cfg_entry_point", overrides=["env.scene.num_envs=8"])
-    rough = task_name == "Velocity-Rough-Go2"
+    rough = "Rough" in task_name
+    wheels = task_name.endswith("Go2W")
     if rough:
         terrain = cfg.scene.terrain.terrain_generator
-        terrain.num_rows, terrain.num_cols, terrain.seed = 3, 4, 42
+        terrain.num_rows, terrain.num_cols, terrain.seed = 3, 8 if wheels else 4, 42
         if patr:
             cfg.enable_patr()
             cfg.curriculum.terrain_levels.params.update(min_episodes=1.0, s_cut=0.25, d_up=0.2)
@@ -454,9 +503,21 @@ def test_native_velocity_from_manager(task_name, patr):
             torch.testing.assert_close(previous, saved)
             torch.testing.assert_close(obs, self.reference.compute(update_history=True), atol=2e-5, rtol=2e-5)
             torch.testing.assert_close(self.observation_manager.compute(), obs)
-            assert extras["final_obs"]["policy"].shape == (8, 225)
-            assert obs["critic"].shape == (8, 263 if rough else 76)
+            assert extras["final_obs"]["policy"].shape == (8, 265 if wheels else 225)
+            assert obs["critic"].shape == (8, (84 if wheels else 76) + (187 if rough else 0))
             term = self.action_manager.get_term("joint_pos")
+            if wheels:
+                wheel = self.action_manager.get_term("wheel_vel")
+                torch.testing.assert_close(term.delay_steps, wheel.delay_steps)
+                active = ~(terminated | truncated)
+                torch.testing.assert_close(term.raw_actions[active], action[active, :12])
+                torch.testing.assert_close(wheel.raw_actions[active], action[active, 12:])
+                targets = self.scene["robot"].actuators.target_command.velocity.torch
+                torch.testing.assert_close(targets[active][:, wheel._joint_ids], action[active, 12:] * 8.0)
+                assert not wheel.raw_actions[ids].any()
+                torch.testing.assert_close(
+                    wheel.action_history[ids], wheel.processed_actions[ids, None].expand_as(wheel.action_history[ids])
+                )
             cmd = self.command_manager.get_term("base_velocity")
             assert (cmd.time_left > 0).all()
             if ids.numel():

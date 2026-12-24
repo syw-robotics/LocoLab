@@ -6,15 +6,49 @@ import newton
 import pytest
 import torch
 import warp as wp
-from locolab.utils.mdp2.envs.mesh_queries import install_mesh_queries
+from locolab.utils.mdp2.envs.mesh_queries import _group_triangles, install_mesh_queries
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises CUDA tile scans")
+@pytest.mark.parametrize("foot", [newton.GeoType.SPHERE, newton.GeoType.CYLINDER])
+def test_group_triangles_in_place(foot):
+    width = 1024 if foot == newton.GeoType.CYLINDER else 256
+    types = wp.array([foot, newton.GeoType.BOX], dtype=int, device="cuda:0")
+    ids = torch.arange(5 * width + 17, dtype=torch.int32, device="cuda:0")
+    original = torch.stack((ids + 1, ids % 3 // 2, ids), dim=1)
+    original[:width, 1] = 0
+    original[width : 2 * width, 1] = 1
+    for size in (0, width - 1, 4 * width + 1, len(ids) + 1):
+        pairs = original.clone()
+        count = wp.array([size], dtype=int, device="cuda:0")
+        torch.cuda.synchronize()
+        wp.launch_tiled(
+            _group_triangles,
+            dim=2,
+            block_dim=width,
+            inputs=[types, wp.from_torch(pairs, dtype=wp.vec3i), count, 2],
+            device="cuda:0",
+        )
+        wp.synchronize_device("cuda:0")
+        end = min(size, len(ids)) // width * width
+        assert torch.equal(pairs[end:], original[end:])
+        assert torch.equal(pairs[pairs[:, 2].argsort()], original)
+        groups = pairs[:end, 1].view(-1, width)
+        assert (groups[:, 1:] >= groups[:, :-1]).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises Newton's CUDA mesh traversal")
 @pytest.mark.parametrize(
-    ("gap", "speculative_gap", "threads", "factor"),
-    [(0.0, None, None, 1), (0.01, None, 512, 4), (0.1, None, 2048, 2), (0.01, 0.05, 512, 1)],
+    ("gap", "speculative_gap", "threads", "factor", "worlds"),
+    [
+        (0.0, None, None, 1, 512),
+        (0.01, None, 512, 4, 512),
+        (0.1, None, 2048, 2, 512),
+        (0.01, 0.05, 512, 1, 512),
+        (0.01, None, None, 1, 1024),  # Grid cells share edges with the shapes below.
+    ],
 )
-def test_mesh_query_dispatch(gap, speculative_gap, threads, factor):
+def test_mesh_query_dispatch(gap, speculative_gap, threads, factor, worlds):
     world = newton.ModelBuilder()
     world.default_shape_cfg.gap = gap
     world.add_shape_sphere(body=world.add_body(), radius=0.05)
@@ -23,7 +57,7 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor):
     world.add_shape_cylinder(body=world.add_body(), radius=0.05, half_height=0.06)
     builder = newton.ModelBuilder()
     builder.default_shape_cfg.gap = gap
-    builder.replicate(world, 512)
+    builder.replicate(world, worlds)
     builder.add_shape_mesh(body=-1, mesh=newton.Mesh.create_box(100.0, 100.0, 0.1))
     model = builder.finalize(device="cuda:0")
     pipeline = newton.CollisionPipeline(
@@ -39,14 +73,20 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor):
         narrow.total_num_threads = threads
     original_threads = narrow.total_num_threads
     original = narrow._midphase_narrow_kernel
+    reducer = narrow.global_contact_reducer
+    original_clear = reducer.clear_active
     backend = SimpleNamespace(collision_pipeline=pipeline, model=model, device=model.device)
     install_mesh_queries(backend)
     optimized = narrow._midphase_narrow_kernel
+    optimized_clear = reducer.clear_active
     assert optimized is not original
+    assert (optimized is None) == (worlds == 1024)
+    assert (optimized_clear != original_clear) == (speculative_gap is None)
     optimized_threads = narrow.total_num_threads
     assert optimized_threads == original_threads * factor
 
     def collide(kernel):
+        reducer.clear_active = original_clear if kernel is original else optimized_clear
         narrow._midphase_narrow_kernel = kernel
         narrow.total_num_threads = original_threads if kernel is original else optimized_threads
         pipeline.collide(state, contacts, dt=0.005)
@@ -64,7 +104,10 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor):
         return pairs, sorted(records.tolist())
 
     poses = wp.to_torch(state.body_q)
-    poses[:, 0] = poses.new_tensor([-0.75, -0.25, 0.25, 0.75]).repeat(512)
+    poses[:, 0] = poses.new_tensor([-0.75, -0.25, 0.25, 0.75]).repeat(worlds)
+    # Align boxes with the mesh diagonal. The third misses it by 21 mm, inside the 28 mm reduction range.
+    poses[[1, 5, 9], 3:] = poses.new_tensor([0.0, 0.0, 0.38268343, 0.92387953])
+    poses[[1, 5, 9], 1] = poses.new_tensor([0.20, -0.25, -0.15])
     # Tilt the capsule and orient the cylinder like a wheel (horizontal axle).
     poses[2::4, 3:] = poses.new_tensor([0.6, 0.0, 0.0, 0.8])
     poses[3::4, 3:] = poses.new_tensor([0.5**0.5, 0.0, 0.0, 0.5**0.5])
@@ -90,5 +133,11 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor):
         else:
             assert set(pairs) < set(reference[0])
             assert len(pairs) == len(set(pairs))
+            assert sum(shape == 0 for _, shape, _ in reference[0]) == 2
+            assert sum(shape == 0 for _, shape, _ in pairs) == 1
+            assert sum(shape == 1 for _, shape, _ in reference[0]) == 2
+            assert sum(shape == 1 for _, shape, _ in pairs) == 1
+            assert sum(shape == 5 for _, shape, _ in pairs) == 2
+            assert sum(shape == 9 for _, shape, _ in pairs) == 2
             assert sum(shape == 3 for _, shape, _ in pairs) == 2
             assert sum(shape == 7 for _, shape, _ in pairs) == (2 if gap == 0.1 else 1)

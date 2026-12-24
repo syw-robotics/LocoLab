@@ -4,6 +4,7 @@ import re
 
 _RANGES = {
     "gridRadius": (1, 50),
+    "gridSize": (0.1, 5),
     "exposure": (0.25, 2),
     "key": (0, 2),
     "fill": (0, 2),
@@ -11,6 +12,7 @@ _RANGES = {
     "environment": (0, 2),
     "roughness": (0, 1),
     "metalness": (0, 1),
+    "floorRoughness": (0, 1),
 }
 
 
@@ -37,12 +39,16 @@ def _layer_settings(values):
 def _appearance(settings):
     if not isinstance(settings, dict):
         raise ValueError("Expected an appearance object")
+    # Older scene files had two additional ground material controls.
+    settings = {k: v for k, v in settings.items() if k not in ("floorMetalness", "floorReflectivity")}
     for key, value in settings.items():
         if key in _RANGES:
             low, high = _RANGES[key]
             if type(value) in (int, float) and low <= value <= high:
                 continue
         elif key in ("grid", "shadows") and isinstance(value, bool):
+            continue
+        elif key == "gridStyle" and value in ("square", "cross"):
             continue
         elif key == "terrainColor" and _color(value):
             continue

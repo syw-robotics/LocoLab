@@ -1,0 +1,278 @@
+diff --git a/newton/_src/geometry/hashtable.py b/newton/_src/geometry/hashtable.py
+--- a/newton/_src/geometry/hashtable.py
++++ b/newton/_src/geometry/hashtable.py
+@@ -55,6 +55,12 @@
+ @wp.func
+ def _hashtable_hash(key: wp.uint64, capacity_mask: int) -> int:
+     """Compute hash index using a simplified mixer."""
++    # With static terrain as shape 0, nearby shape IDs in one bin share cache lines.
++    # A prime stride separates bins. Comparisons and linear probing still use the full key.
++    if (key & wp.uint64(0x7FFFFFF)) == wp.uint64(0):
++        shape_b = int(key >> wp.uint64(27)) & 0xFFFFFFF
++        bin_id = int(key >> wp.uint64(55))
++        return (shape_b ^ (bin_id * 7919)) & capacity_mask
+     h = key
+     h = h ^ (h >> wp.uint64(33))
+     h = h * HASH_MIX_MULTIPLIER
+diff --git a/newton/_src/solvers/steel/kernels.py b/newton/_src/solvers/steel/kernels.py
+--- a/newton/_src/solvers/steel/kernels.py
++++ b/newton/_src/solvers/steel/kernels.py
+@@ -5913,9 +5913,9 @@
+     penetrating contacts and 1 otherwise. It is written only when regularization is on
+     (``contact_w < 1``).
+     """
+-    world = wp.tid()
++    world, lane = wp.tid()
+     inv_dt = 1.0 / dt
+-    for i in range(world_constraint_count[world]):
++    for i in range(lane, world_constraint_count[world], 32):
+         phi = world_phi[world, i]
+         row_type = world_row_type[world, i]
+         rhs = -world_target_velocity[world, i]
+@@ -7693,8 +7693,8 @@
+     and the fused velocity clamp divide by the exact response, and the drive is already
+     regularized by its own stiffness and damping.
+     """
+-    world = wp.tid()
+-    for i in range(world_constraint_count[world]):
++    world, lane = wp.tid()
++    for i in range(lane, world_constraint_count[world], 32):
+         if world_row_type[world, i] != PGS_CONSTRAINT_TYPE_JOINT_TARGET:
+             world_diag[world, i] += pgs_cfm
+ 
+diff --git a/newton/_src/solvers/steel/solver_steel.py b/newton/_src/solvers/steel/solver_steel.py
+--- a/newton/_src/solvers/steel/solver_steel.py
++++ b/newton/_src/solvers/steel/solver_steel.py
+@@ -686,6 +686,16 @@
+             "convert_mjc_equality_constraints=True, model the constraint with Newton joints, or disable the "
+             "rows (equality_constraint_enabled)."
+         )
++
++
++@wp.kernel
++def _clear_jacobian_rows(slots: wp.array[int], jacobian: wp.array3d[float]):
++    """Clear a world's previously reserved rows, clamping requests that exceeded the row budget."""
++    world, lane = wp.tid()
++    dofs = jacobian.shape[2]
++    count = wp.min(slots[world], jacobian.shape[1]) * dofs
++    for i in range(lane, count, 128):
++        jacobian[world, i // dofs, i % dofs] = 0.0
+ 
+ 
+ @wp.kernel
+@@ -8686,7 +8696,7 @@
+         # Sparse row builders write the response diagonals directly.
+         wp.launch(
+             finalize_world_diag_cfm,
+-            dim=self._world_count,
++            dim=(self._world_count, 32),
+             inputs=[self._constraint_count, self._row_type, self._cfm],
+             outputs=[self._diag],
+             device=model.device,
+@@ -8717,7 +8727,7 @@
+         # The right-hand side holds only the bias; J v is recomputed every iteration.
+         wp.launch(
+             compute_world_contact_bias,
+-            dim=self._world_count,
++            dim=(self._world_count, 32),
+             inputs=[
+                 self._constraint_count,
+                 self._phi,
+@@ -10416,6 +10426,20 @@
+         DOFs whose velocity limit the fused clamp enforces.
+         """
+         model = self.model
++        # J starts at zero. With one articulation per world, only the prefix reserved
++        # before the slot counter is reset can be dirty. Torsion can append extra rows.
++        if self._sparse_mass_matrix_size is None and not self._double_buffered:
++            if self._jy_world_aliased and model.device.is_cuda and not self._contact_torsion_enabled:
++                wp.launch(
++                    _clear_jacobian_rows,
++                    dim=(self._world_count, 128),
++                    inputs=[self._slot_counter, self._J_world],
++                    device=model.device,
++                )
++            else:
++                for jacobian in self._J_by_size.values():
++                    jacobian.zero_()
++
+         wp.launch(
+             _clear_dense_row_state,
+             dim=self._world_count,
+@@ -10494,12 +10518,6 @@
+                 limit_q_index = sleeping.limit_q_index
+             contact_response = sleeping.contact_response_mask
+             frozen_bodies = sleeping.patch_frozen_bodies
+-        # Rows are rebuilt every step; clear the grouped Jacobians once before any family writes.
+-        # Double-buffered Jacobians were cleared on the memset stream after their last use.
+-        if sparse_size is None and not self._double_buffered:
+-            for size in self._size_groups:
+-                self._J_by_size[size].zero_()
+-
+         if self._has_drive_rows:
+             for size in self._size_groups:
+                 wp.launch(
+@@ -16627,11 +16645,21 @@
+         mf_friction_denominator_guard += f" && mf_rt != {int(PGS_CONSTRAINT_TYPE_CONTACT_ROLLING)}"
+ 
+     # The pair solve at a contact's first friction row also writes the second, so the sweep skips that row.
+-    dense_second_friction_skip = (
++    dense_friction_skip = (
+         f"            if (row_type == {friction_type} && i != ((s_meta_dense[i] >> {type_bits}) - 1) + 1) continue;"
+         if friction_mode not in ("bisection", "bisection_desaxce")
+         else ""
+     )
++    dense_advance = "i + 1"
++    if friction_mode == "fixed_normal":
++        dense_advance = f"i + 1 + (row_type == {friction_type} && global_iter >= friction_start_iteration)"
++        dense_friction_skip += f"""
++            // No normal load, patch links or carried friction: the projected pair stays zero.
++            if (row_type == {friction_type}) {{
++                int parent = i - 1;
++                if (((s_meta_dense[parent] >> {type_bits}) - 1) < 0 && s_lam_dense[parent] == 0.0f &&
++                    s_lam_dense[i] == 0.0f && s_lam_dense[i + 1] == 0.0f) continue;
++            }}"""
+ 
+     local_internal_skip = (
+         f"""
+@@ -16775,14 +16803,15 @@
+         if (dense_main_end > 0) {{
+ {dense_prefetch_init}
+         }}
+-        for (int i = 0; i < dense_main_end; i++) {{
++        for (int i = 0, next_i = 0; i < dense_main_end; i = next_i) {{
++            int row_type = s_meta_dense[i] & {type_mask};
++            next_i = {dense_advance};
+ {dense_consume}
+-            if (i + 1 < dense_main_end) {{
+-                long long next_jy_base = jy_world_base + (i + 1) * {D};
++            if (next_i < dense_main_end) {{
++                long long next_jy_base = jy_world_base + next_i * {D};
+ {dense_prefetch_next}
+             }}
+ 
+-            int row_type = s_meta_dense[i] & {type_mask};
+             {torsion_skip}
+             if (row_type == {int(PGS_CONSTRAINT_TYPE_JOINT_VELOCITY_LIMIT)}) continue;
+             if (freeze_drive_rows != 0 && row_type == {int(PGS_CONSTRAINT_TYPE_JOINT_TARGET)}) continue;
+@@ -16792,7 +16821,7 @@
+                 __syncwarp();
+                 continue;
+             }}
+-{dense_second_friction_skip}
++{dense_friction_skip}
+             float denom = s_diag_dense[i];
+             if (denom <= 0.0f{dense_friction_denominator_guard}) continue;
+ 
+@@ -17259,7 +17288,7 @@
+ 
+ 
+ def _prefetch_streamed_dense_metadata(snippet: str) -> str:
+-    """Load row i+1's streamed metadata with its prefetched J and Y rows in the MF-GS dense sweep.
++    """Load the next row's streamed metadata with its prefetched J and Y rows in the MF-GS dense sweep.
+ 
+     The dense rows form a serial chain, so each row otherwise waits on these global loads.
+     """
+@@ -17288,11 +17317,11 @@
+     sweep = after_line(sweep, "        if (dense_main_end > 0) {", loads("0", " " * 12))
+     sweep = after_line(
+         sweep,
+-        "        for (int i = 0; i < dense_main_end; i++) {",
++        "        for (int i = 0, next_i = 0; i < dense_main_end; i = next_i) {",
+         "            const int cur_row_type = pre_row_type, cur_row_parent = pre_row_parent;\n"
+         "            const float cur_diag = pre_diag, cur_rhs = pre_rhs, cur_row_w = pre_row_w;\n",
+     )
+-    sweep = after_line(sweep, "long long next_jy_base = ", loads("i + 1", " " * 16))
++    sweep = after_line(sweep, "long long next_jy_base = ", loads("next_i", " " * 16))
+     for source, register in (
+         ("world_row_type.data[off_dense + i]", "cur_row_type"),
+         ("world_row_parent.data[off_dense + i]", "cur_row_parent"),
+diff --git a/newton/tests/steel/test_compliance.py b/newton/tests/steel/test_compliance.py
+--- a/newton/tests/steel/test_compliance.py
++++ b/newton/tests/steel/test_compliance.py
+@@ -1695,7 +1695,7 @@
+     row_w = wp.zeros((1, 1), dtype=wp.float32, device=device)
+     wp.launch(
+         compute_world_contact_bias,
+-        dim=1,
++        dim=(1, 32),
+         inputs=[
+             wp.array([1], dtype=wp.int32, device=device),
+             wp.zeros((1, 1), dtype=wp.float32, device=device),
+diff --git a/newton/tests/steel/test_contacts.py b/newton/tests/steel/test_contacts.py
+--- a/newton/tests/steel/test_contacts.py
++++ b/newton/tests/steel/test_contacts.py
+@@ -253,7 +253,7 @@
+     rhs = wp.zeros((1, 1), dtype=wp.float32, device=device)
+     wp.launch(
+         compute_world_contact_bias,
+-        dim=1,
++        dim=(1, 32),
+         inputs=[
+             wp.array([1], dtype=wp.int32, device=device),
+             wp.array([[1.0]], dtype=wp.float32, device=device),
+@@ -325,7 +325,7 @@
+     row_w = wp.ones((1, 1), dtype=wp.float32, device=device)
+     wp.launch(
+         compute_world_contact_bias,
+-        dim=1,
++        dim=(1, 32),
+         inputs=[wp.array([1], dtype=wp.int32, device=device), phi, row_type, target, 0.2, 0.2, scale, 1.0, 0.5],
+         outputs=[rhs, row_w],
+         device=device,
+diff --git a/newton/tests/steel/test_friction.py b/newton/tests/steel/test_friction.py
+--- a/newton/tests/steel/test_friction.py
++++ b/newton/tests/steel/test_friction.py
+@@ -399,7 +399,7 @@
+     if family == "dense":
+         wp.launch(
+             compute_world_contact_bias,
+-            dim=1,
++            dim=(1, 32),
+             inputs=[count, phi_arr, row_type, zeros3(), baumgarte, friction_anchor_beta, 1.0, 1.0, dt],
+             outputs=[rhs, zeros3()],
+             device=device,
+@@ -767,7 +767,11 @@
+ 
+ 
+ class TestSteelFrictionDirection(unittest.TestCase):
+-    pass
++    @unittest.skipUnless(wp.is_cuda_available(), "Requires the warp-parallel contact solve")
++    def test_zero_normal_clears_carried_tangents(self):
++        for initial in ([0.0, 0.0, 0.0], [1.0, 0.1, -0.1]):
++            impulses = _solve_contact_block("cuda:0", np.eye(2), [1.0, 2.0, 3.0], initial)
++            np.testing.assert_array_equal(impulses, np.zeros(3))
+ 
+ 
+ devices = get_cuda_test_devices()
+diff --git a/newton/tests/steel/test_kernels.py b/newton/tests/steel/test_kernels.py
+--- a/newton/tests/steel/test_kernels.py
++++ b/newton/tests/steel/test_kernels.py
+@@ -47,6 +47,19 @@
+ _ROWS = 64
+ 
+ 
++def test_clear_jacobian_rows(test, device):
++    """Empty, partially used and overflowing worlds share one buffer across steps."""
++    rows = wp.zeros((3, 16, 18), dtype=float, device=device)
++    for counts in ([0, 11, 19], [16, 2, 0], [1, 0, 15]):
++        rows.fill_(1.0)
++        slots = wp.array(counts, dtype=int, device=device)
++        wp.launch(solver_steel._clear_jacobian_rows, dim=(3, 128), inputs=[slots, rows], device=device)
++        expected = np.ones(rows.shape, dtype=np.float32)
++        for world, count in enumerate(counts):
++            expected[world, :count] = 0.0
++        np.testing.assert_array_equal(rows.numpy(), expected)
++
++
+ def test_default_launch_settings(test, device):
+     """Select the kernels and launch widths automatically, matching explicitly pinned defaults bitwise."""
+     solver = SolverSteel(_build_contact_scene(device))
+@@ -159,6 +172,7 @@
+ 
+ 
+ for _fn in (
++    test_clear_jacobian_rows,
+     test_default_launch_settings,
+     test_kernel_overrides_are_scoped_to_construction,
+     test_kernel_overrides_validate_their_values,

@@ -17,6 +17,7 @@ class EdgeBoxCfg(GreedyconcatEdgeCylinderCfg):
     """
 
     class_type: type = EdgeBox
+    num_grid_cells: int = 64**3
     downward_extent: float = 0.05
     margin: float = 0.03
     min_points: int = 2

@@ -8,13 +8,16 @@ from isaaclab_experimental import mdp2
 
 from isaaclab.managers import CurriculumManager, ObservationTermCfg, RecorderManager
 
+from locolab.tasks.manager_based.locomotion.velocity.mdp import curriculums as velocity
+from locolab.tasks.manager_based.locomotion.velocity.mdp.events import apply_assistive_force
+
 from ..backend import UnsupportedNativeTerm
 from ..conversion import has_reward_implementation
-from ..mdp.actions import position_reset
+from ..mdp.actions import joint_action_reset
 from ..mdp.commands.motion import WarpMotionCommand
 from ..mdp.commands.velocity import WarpTerrainVelocityCommand, WarpUniformVelocityCommand, velocity_command
 from ..mdp.curriculums import bind_curricula, terrain_log_weights
-from ..mdp.events import _event
+from ..mdp.events import _event, _ranges
 from ..mdp.observations import WarpObservationManager, has_native_observation
 from .base import ManagerTermsEnv, _terms
 from .mesh_queries import install_mesh_queries
@@ -24,6 +27,8 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
     """Keep layout metadata for learners while MDP2 owns the entire simulation and reset cycle."""
 
     native_task = True
+    # Subclasses can compute dynamic sensor groups after replay, preserving manager metadata.
+    deferred_observation_groups: tuple[str, ...] = ()
 
     def __init__(self, cfg, **kwargs):
         # Catch play callbacks and unregistered functions before allocating the scene.
@@ -40,6 +45,8 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
             if reward is not None and not has_reward_implementation(reward.func):
                 raise UnsupportedNativeTerm(f"env.rewards.{name} has no registered Warp implementation.")
         for group, observations in _terms(cfg.observations):
+            if group in self.deferred_observation_groups:
+                continue
             for name, term in _terms(observations):
                 if not isinstance(term, ObservationTermCfg):
                     continue
@@ -61,7 +68,7 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
             )
         if not self._native_actions:
             raise UnsupportedNativeTerm(
-                "LocoLab can convert only joint position actions in env.actions to native MDP2."
+                "LocoLab can convert only joint position and velocity actions in env.actions to native MDP2."
             )
         for section in ("rewards", "terminations"):
             for name, use in getattr(task, section).items():
@@ -86,14 +93,30 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
             else:
                 commands[name] = velocity_command(cmd)
 
-        # Curriculum events must write the new origin before reset_base reads it.
-        levels = bind_curricula(self, task)
+        # Velocity ranges change globally at episode-length intervals. Terrain levels change per world on reset.
+        terms = self.curriculum_manager._term_cfgs
+        self._velocity_levels = bool(terms) and all(
+            c.func in (velocity.lin_vel_cmd_levels, velocity.ang_vel_cmd_levels, velocity.push_robot_velocity_levels)
+            for c in terms
+        )
+        levels = None if self._velocity_levels else bind_curricula(self, task)
+        self._assist = None
         events = task.events
         for mode, names in self.event_manager.active_terms.items():
             for name in names:
                 if name in events:
                     raise ValueError(f"Event {name!r} conflicts with a native curriculum.")
                 cfg = self.event_manager.get_term_cfg(name)
+                if (
+                    mode == "interval"
+                    and type(cfg.func) is apply_assistive_force
+                    and cfg.is_global_time
+                    and cfg.interval_range_s[0] == cfg.interval_range_s[1]
+                    and self._assist is None
+                ):
+                    self._assist = cfg
+                    self._until_assist = cfg.interval_range_s[0]
+                    continue
                 event = _event(self, cfg)
                 if (
                     event is None
@@ -117,7 +140,9 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
             reset_name = f"reset_action_{name}"
             if reset_name in events:
                 raise ValueError(f"Event {reset_name!r} conflicts with the native reset for action {name!r}.")
-            events[reset_name] = position_reset(term, action, previous_actions)
+            events[reset_name] = joint_action_reset(
+                term, action, previous_actions, multiple=len(task.actions) > 1
+            )
             offset += term.action_dim
 
         self.observation_manager = WarpObservationManager(self.cfg.observations, self)
@@ -151,6 +176,51 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
                 cmd.vel_command_b = value.torch
             cmd.time_left = self.state.arrays["timer", f"commands.{name}"].torch
 
+    def _step_work(self):
+        work = super()._step_work()
+        if self._velocity_levels:
+            # Update the ranges before the reset draws new commands and the logger clears the sums.
+            work.insert(work.index((True, self._after_evaluate)), (False, self._update_ranges))
+        return work
+
+    def _update_ranges(self):
+        if (self.common_step_counter + 1) % self.max_episode_length:
+            return
+        ids = self.transition.done.torch.nonzero().flatten()
+        if not ids.numel():
+            return
+        rewards = self.transition.reward_terms.torch
+        for i, name in enumerate(self._reward_names):
+            torch.add(self._episode_rewards[i], rewards[:, i], out=self.reward_manager._episode_sums[name])
+        # Managers count the step before reset, MDP2 counts it after reset.
+        self.common_step_counter += 1
+        self.curriculum_manager.compute(ids)
+        self.common_step_counter -= 1
+        self._sync_bounds()
+
+    def _sync_bounds(self):
+        # Update the arrays in place so graph replays see curriculum and checkpoint changes.
+        r = self.command_manager.get_term("base_velocity").cfg.ranges
+        self.cfg.task.commands["base_velocity"].params["bounds"].assign(
+            [(r.lin_vel_x, r.lin_vel_y, r.ang_vel_z, r.heading or (0.0, 0.0))]
+        )
+        for c in self.curriculum_manager._term_cfgs:
+            if c.func is velocity.push_robot_velocity_levels:
+                name = c.params["event_term_name"]
+                limits = self.event_manager.get_term_cfg(name).params["velocity_range"]
+                self.cfg.task.events[name].params["limits"].assign([_ranges(limits)])
+        self._velocity_logs = self.curriculum_manager.reset()
+
+    def reset(self, seed=None, options=None):
+        if self._velocity_levels:
+            self.reward_manager._episode_sum_buf.zero_()
+            self.curriculum_manager.compute()
+            self._sync_bounds()
+        result = super().reset(seed, options)
+        if self._assist is not None:
+            self._assist.func.reset()
+        return result
+
     def _simulate(self):
         self.action_manager.prev_action.copy_(self.state.actions.torch)
         super()._simulate()
@@ -172,6 +242,8 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
 
     def step(self, action):
         result = super().step(action)
+        if self._velocity_levels:
+            self.extras["log"].update(self._velocity_logs)
         if self._level_means is not None:
             self.extras["log"].update(zip(self._level_names, self._level_means.clone()))
         return result
@@ -179,6 +251,8 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
     def read_logs(self):
         steps = self._log_steps
         logs = super().read_logs()
+        if self._velocity_levels:
+            logs.update(self._velocity_logs)
         if self._level_means is not None:
             values = self._level_sums / steps if steps else self._level_means.clone()
             logs.update(zip(self._level_names, values))
@@ -186,8 +260,15 @@ class NativeManagerTaskEnv(ManagerTermsEnv):
         return logs
 
     def _end_step(self):
-        if self._step_graph is not None:
+        if self._runs is not None and self._simulate_capturable:
             # Newton's outer replay skips ArticulationData.update's host-side cache invalidation.
             # Command metrics and other manager readers must see this step's base velocities.
             self.sim.backend_manager.backend.timestamp += 1
         super()._end_step()
+        if self._assist is not None:
+            self._until_assist -= self.step_dt
+            if self._until_assist < 1.0e-6:
+                self._until_assist = self._assist.interval_range_s[0]
+                self._assist.func(self, None, **self._assist.params)
+            else:
+                self._assist.func.reset()

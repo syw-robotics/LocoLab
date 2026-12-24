@@ -38,6 +38,12 @@ def _scan_ground(
 class ControlStepRayCaster(RayCaster):
     """Advance the clock at physics rate, but query the ground only when read."""
 
+    def set_query_mesh(self, mesh: wp.Mesh):
+        """Bind a world-space mesh after sensor initialization and before graph capture."""
+        self._query_mesh = mesh
+        self._ground_mesh = wp.uint64(mesh.id)
+        self._invalidate_buffers()
+
     def _initialize_impl(self):
         super()._initialize_impl()
         self._ground_mesh = None
@@ -56,18 +62,21 @@ class ControlStepRayCaster(RayCaster):
         ):
             self._ground_mesh = wp.uint64(int(model.shape_source_ptr.numpy()[shape]))
 
-    def _launch_raycast(self):
+    def _update_buffers_impl(self, env_mask):
         if self._ground_mesh is None:
-            super()._launch_raycast()
-            return
-        # Newton masks the writes only. Skip the intersection itself for worlds that did not reset.
-        self._update_ray_infos(self._is_outdated)
+            super()._update_buffers_impl(env_mask)
+        else:
+            self._scan_mesh(env_mask)
+
+    def _scan_mesh(self, env_mask):
+        # Static ground queries read the sensor pose directly and need no scene BVH refit.
+        self._update_ray_infos(env_mask)
         wp.launch(
             _scan_ground,
             dim=(self._num_envs, self.num_rays),
             inputs=[
                 self._ground_mesh,
-                self._is_outdated,
+                env_mask,
                 self._ray_starts_w,
                 self._ray_directions_w,
                 float(self.cfg.max_distance),
@@ -80,3 +89,20 @@ class ControlStepRayCaster(RayCaster):
     def update(self, dt, force_recompute=False):
         # MDP2 forces every substep. Newton queries all rays even when no worlds are due.
         super().update(dt, force_recompute=False)
+
+
+def bind_ground_scanners(scene):
+    """Use the shared floor mesh only for terrain height sensors, including the feet."""
+    mesh = getattr(scene.terrain, "ground_mesh", None)
+    if mesh is None:
+        return
+    for name, sensor in scene.sensors.items():
+        if not isinstance(sensor, RayCaster) or sensor.cfg.mesh_prim_paths != [scene.terrain.cfg.prim_path]:
+            continue
+        if isinstance(sensor, ControlStepRayCaster):
+            sensor.set_query_mesh(mesh)
+        elif name == "height_scanner" or name.endswith("_height_scanner"):
+            # Plain Newton sensors keep their own update clock and visualization callbacks.
+            sensor._ground_mesh = wp.uint64(mesh.id)
+            sensor._update_buffers_impl = ControlStepRayCaster._scan_mesh.__get__(sensor)
+            sensor._invalidate_buffers()

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Sequence
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 import isaaclab.sim as sim_utils
@@ -71,8 +72,8 @@ def _view_to_torch_rows(array, width: int) -> torch.Tensor:
 class VolumePoints(SensorBase):
     """Volume Points sensor for detecting volume points in a simulation."""
 
-    def __init__(self, cfg: VolumePointsCfg):
-        super().__init__(cfg)
+    def __init__(self, cfg: VolumePointsCfg, sim: SimulationContext):
+        super().__init__(cfg, sim)
 
         # Initialize the volume points
         self._volume_points = None
@@ -84,7 +85,7 @@ class VolumePoints(SensorBase):
         self._body_names: list[str] = []
         self._body_physx_view = None
         self._articulation = None
-        self._body_ids: list[int] | None = None
+        self._body_ids: torch.Tensor | None = None
 
     """
     Properties
@@ -189,7 +190,7 @@ class VolumePoints(SensorBase):
         self._body_names = body_names
 
         # PhysX exposes a rigid-body view. Newton does not, so those poses come from the articulation.
-        physics_sim_view = SimulationContext.instance().physics_sim_view
+        physics_sim_view = self._sim.physics_sim_view
         if hasattr(physics_sim_view, "create_rigid_body_view"):
             from isaaclab.sim.utils.queries import path_expr_to_glob
 
@@ -207,21 +208,27 @@ class VolumePoints(SensorBase):
         else:
             self._body_physx_view = None
             self._articulation = _articulation_for_bodies(self.cfg.prim_path, body_names)
-            self._body_ids = [self._articulation.body_names.index(name) for name in body_names]
+            self._body_ids = torch.tensor(
+                [self._articulation.body_names.index(name) for name in body_names], device=self.device
+            )
             self._num_bodies = len(body_names)
 
         # initialize the volume points data
         self._volume_points_pattern: torch.Tensor = self.cfg.points_generator.func(self.cfg.points_generator).to(
             self.device
         )  # (P, 3)
-        self._data: VolumePointsData = VolumePointsData.make_zero(
+        self._all_env_ids_i32 = torch.arange(self._num_envs, device=self.device, dtype=torch.int32)
+        self._volume_points_pattern = self._volume_points_pattern.contiguous()
+
+    @cached_property
+    def _data(self) -> VolumePointsData:
+        # Scalar-only training never needs the per-point position, velocity and offset tensors.
+        return VolumePointsData.make_zero(
             num_envs=self._num_envs,
             num_bodies=self._num_bodies,
             point_num_each_body=self._volume_points_pattern.shape[0],
             device=self.device,
         )
-        self._all_env_ids_i32 = torch.arange(self._num_envs, device=self.device, dtype=torch.int32)
-        self._volume_points_pattern = self._volume_points_pattern.contiguous()
 
     def _update_buffers_impl(self, env_mask: wp.array):
         """Fills the buffers for environments selected by the Isaac Lab mask."""
@@ -377,20 +384,17 @@ class VolumePoints(SensorBase):
                 _view_to_torch_rows(self._body_physx_view.get_transforms(), 7),
                 _view_to_torch_rows(self._body_physx_view.get_velocities(), 6),
             )
-        asset = self._articulation
-        ids = self._body_ids
-        pos = asset.data.body_pos_w.torch[:, ids]
-        quat = asset.data.body_quat_w.torch[:, ids]
-        lin = asset.data.body_lin_vel_w.torch[:, ids]
-        ang = asset.data.body_ang_vel_w.torch[:, ids]
-        poses = torch.cat((pos, quat), dim=-1).reshape(-1, 7).contiguous()
-        vels = torch.cat((lin, ang), dim=-1).reshape(-1, 6).contiguous()
-        return poses, vels
+        data = self._articulation.data
+        return (
+            data.body_link_pose_w.torch[:, self._body_ids].reshape(-1, 7),
+            data.body_com_vel_w.torch[:, self._body_ids].reshape(-1, 6),
+        )
 
     def _invalidate_initialize_callback(self, event):
         """Invalidates the scene elements."""
         # call parent
         super()._invalidate_initialize_callback(event)
+        self.__dict__.pop("_data", None)
         # set all existing views to None to invalidate them
         if hasattr(self, "points_visualizer"):
             delattr(self, "points_visualizer")

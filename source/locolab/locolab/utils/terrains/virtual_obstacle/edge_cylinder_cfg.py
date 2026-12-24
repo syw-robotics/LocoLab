@@ -104,6 +104,9 @@ class GreedyconcatEdgeCylinderCfg(EdgeCylinderCfg):
 
     class_type: type = GreedyconcatEdgeCylinder
 
+    num_grid_cells: int = 256**3
+    """Use 256 cells along the longest axis to reduce candidate cylinders per query on large maps."""
+
     adjacent_angle_threshold: float = 30.0
     """The angle threshold to consider two edges as adjacent."""
 

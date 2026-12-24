@@ -20,6 +20,7 @@ from locolab.tasks.manager_based.locomotion.velocity.mdp.commands.flat_patch_vel
     FlatPatchVelocityCommand,
 )
 from locolab.tasks.manager_based.locomotion.velocity.mdp.commands.velocity_command import UniformVelocityCommand
+from locolab.utils.terrains.ceiling import clearance
 
 from ..backend import UnsupportedNativeTerm
 from ..conversion import _ids, bind_observation, has_implementation
@@ -98,7 +99,6 @@ def _phase(world: int, col: int, length: wp.array(dtype=wp.int32), dt: float, pe
 
 def has_native_observation(func):
     # These bindings need scene data beyond the generic @warp_for inputs.
-    # gait_phase reads the manager's episode counter before the native state exists.
     return has_implementation(
         func,
         (
@@ -112,6 +112,8 @@ def has_native_observation(func):
             tracking.robot_body_pos_b,
             tracking.robot_body_ori_b,
             mdp.height_scan,
+            velocity.ceiling_clearance,
+            velocity.gait_phase,
             velocity.feet_contact_flag,
             velocity.feet_contact_forces,
         ),
@@ -182,7 +184,11 @@ def _observation(env, cfg, sample_shape):
         )
     elif fn is velocity.gait_phase:
         kernel, width = _phase, 2
-        params.update(length=wp.from_torch(env.episode_length_buf), dt=env.step_dt, period=p["period"])
+        if env.native_task:
+            inputs["length"] = mdp2.episode_length
+        else:
+            params["length"] = wp.from_torch(env.episode_length_buf)
+        params.update(dt=env.step_dt, period=p["period"])
     elif fn is mdp.height_scan:
         scanner = mdp2.Entity(p["sensor_cfg"].name)
         return mdp2.Observation(
@@ -190,6 +196,12 @@ def _observation(env, cfg, sample_shape):
             inputs={"pos_w": scanner.pos_w, "ray_hits_w": scanner.ray_hits_w},
             params={"offset": p.get("offset", 0.5)},
         )
+    elif fn is velocity.ceiling_clearance:
+        kernel, width = clearance, sample_shape[0]
+        inputs["ray_hits_w"] = mdp2.Entity(p["sensor_cfg"].name).ray_hits_w
+        grid = getattr(env.scene.terrain, "ceiling_map", None)
+        heights, x0, y0 = grid if grid is not None else (wp.empty((0, 0), dtype=float, device=env.device), 0, 0)
+        params.update(heights=heights, x0=x0, y0=y0, max_clearance=p.get("max_clearance", 2.0))
     elif fn in (velocity.feet_contact_flag, velocity.feet_contact_forces):
         sensor = p["sensor_cfg"]
         ids = _ids(env.scene[sensor.name], sensor, "body", env.device)
@@ -234,6 +246,8 @@ class WarpObservationManager(ObservationManager):
         self._ray_sensors = {}
         self._history_resets = {}
         for group, names in self.active_terms.items():
+            if group in getattr(env, "deferred_observation_groups", ()):
+                continue
             configs = self._group_obs_term_cfgs[group]
             shapes = self._group_obs_term_sample_shape[group]
             uses = {
@@ -243,7 +257,11 @@ class WarpObservationManager(ObservationManager):
             }
             self.warp_terms[group] = tuple(uses)
             self._ray_sensors[group] = tuple(
-                {env.scene[c.params["sensor_cfg"].name] for c in configs if c.func is mdp.height_scan}
+                {
+                    env.scene[c.params["sensor_cfg"].name]
+                    for c in configs
+                    if c.func in (mdp.height_scan, velocity.ceiling_clearance)
+                }
             )
             if not uses and not env.native_task:
                 continue

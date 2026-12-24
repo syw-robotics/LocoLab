@@ -14,6 +14,8 @@ import torch
 
 from isaaclab.managers import ManagerTermBase, ManagerTermBaseCfg, SceneEntityCfg
 
+from locolab.utils.terrains.ceiling import scan_clearance as _scan_clearance
+
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
     from isaaclab.envs import ManagerBasedRLEnv
@@ -34,6 +36,12 @@ def body_inertia(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntity
     asset: Articulation = env.scene[asset_cfg.name]
     body_inertia = asset.data.body_inertia.torch[:, asset_cfg.body_ids]
     return body_inertia.reshape(body_inertia.shape[0], -1)
+
+
+def ceiling_clearance(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, max_clearance: float = 2.0) -> torch.Tensor:
+    """Floor-to-ceiling distance in metres at each height ray. Open space and misses return the cap."""
+    hits = env.scene.sensors[sensor_cfg.name].data.ray_hits_w.warp
+    return _scan_clearance(hits, getattr(env.scene.terrain, "ceiling_map", None), max_clearance)
 
 
 # =====  feet  =====
@@ -125,10 +133,10 @@ class joint_pos_rel_biased(ManagerTermBase):
 #      command_threshold: float = 0.1,
 #  ) -> torch.Tensor:
 def gait_phase(env: ManagerBasedRLEnv, period: float) -> torch.Tensor:
-    if not hasattr(env, "episode_length_buf"):
-        env.episode_length_buf = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
-
-    global_phase = (env.episode_length_buf * env.step_dt) % period / period
+    length = getattr(env, "episode_length_buf", None)
+    if length is None:
+        length = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
+    global_phase = (length * env.step_dt) % period / period
 
     phase = torch.zeros(env.num_envs, 2, device=env.device)
     phase[:, 0] = torch.sin(global_phase * torch.pi * 2.0)

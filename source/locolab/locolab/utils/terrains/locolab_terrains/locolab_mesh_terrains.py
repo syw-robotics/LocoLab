@@ -1281,12 +1281,12 @@ def mesh_ceiling_obstacles_terrain(
             for other_x, other_y, other_width, other_depth in placed_blocks
         ):
             continue
-        meshes.append(
-            _rotated_box(
-                (block_width, block_depth, block_thickness),
-                (x, y, clearance + block_thickness / 2.0),
-            )
+        block = _rotated_box(
+            (block_width, block_depth, block_thickness),
+            (x, y, clearance + block_thickness / 2.0),
         )
+        block.face_attributes["is_ceiling"] = np.ones(len(block.faces), dtype=bool)
+        meshes.append(block)
         placed_blocks.append((x, y, block_width, block_depth))
     return meshes, np.array([center_x, center_y, 0.0])
 

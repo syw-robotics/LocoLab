@@ -19,10 +19,11 @@ from isaaclab.managers import (
 from isaaclab.sensors import RayCasterCfg
 from isaaclab.utils.string import string_to_callable
 
+from locolab.tasks.manager_based.locomotion.velocity.mdp import ceiling_clearance
 from locolab.tasks.manager_based.locomotion.velocity.mdp import terminations as velocity_dones
 
 from ..conversion import convert
-from ..mdp.actions import DelayedAction, WarpDelayedAction, position_actions
+from ..mdp.actions import DelayedAction, WarpDelayedAction, joint_actions
 from ..mdp.commands.motion import MotionCommand, WarpMotionCommand
 from ..mdp.commands.velocity import (
     UniformVelocityCommand,
@@ -31,7 +32,7 @@ from ..mdp.commands.velocity import (
     WarpUniformVelocityCommand,
 )
 from ..mdp.events import bind_events
-from .height_scanner import ControlStepRayCaster
+from .height_scanner import ControlStepRayCaster, bind_ground_scanners
 
 _COMMANDS = {
     MotionCommand: WarpMotionCommand,
@@ -57,7 +58,7 @@ def configure_height_scanner(cfg):
         and scan.update_period == cfg.decimation * cfg.sim.dt
         and any(
             isinstance(term, ObservationTermCfg)
-            and term.func is mdp.height_scan
+            and term.func in (mdp.height_scan, ceiling_clearance)
             and term.params["sensor_cfg"].name == "height_scanner"
             for _, group in _terms(cfg.observations)
             for _, term in _terms(group)
@@ -105,6 +106,7 @@ class ManagerTermsEnv(MDP2RLEnv):
             raise NotImplementedError(
                 "Manager-authored tasks take their reward and termination terms from the env config."
             )
+        bind_ground_scanners(self.scene)
         cfg = self.cfg
         self.event_manager = EventManager(cfg.events, self)
         if "prestartup" in self.event_manager.available_modes:
@@ -123,7 +125,7 @@ class ManagerTermsEnv(MDP2RLEnv):
         self.termination_manager = TerminationManager(cfg.terminations, self)
         self.reward_manager = RewardManager(cfg.rewards, self)
 
-        actions = position_actions(self.action_manager)
+        actions = joint_actions(self.action_manager)
         self._native_actions = actions is not None
         if actions is None:
 

@@ -27,6 +27,7 @@ from .mdp.tracking import _MOTION_TERMS, motion_term
 
 # Only pair implementations with the same units, frame, reduction and gating.
 _TERMS = {}
+_PARAM_BINDERS = {}
 for name in (
     "base_lin_vel",
     "base_ang_vel",
@@ -79,6 +80,10 @@ for fn in (
     rewards.undesired_contacts,
     terminations.illegal_contact,
     mdp.applied_torque_limits,
+    rewards.track_planar_velocity,
+    rewards.wheel_contact_pattern,
+    rewards.wheel_lateral_slip,
+    rewards.feet_standing_contact,
     rewards.feet_flight,
     rewards.feet_stumble,
     rewards.feet_air_time_variance,
@@ -90,15 +95,17 @@ for fn in (
 _TERMS[rewards.action_smoothness_l2] = locomotion.action_smoothness
 
 
-def warp_for(manager_func):
+def warp_for(manager_func, *, bind=None):
     """Pair a manager implementation with its Warp function before constructing the env.
 
     Rewards and terminations take a world index. Vector observations take world and column
-    indices. Remaining arguments bind to config parameters, selected IDs or MDP2 scene fields.
+    indices. Optional bind(env, params) supplies additional per-scene parameters.
+    Remaining arguments bind to config parameters, selected IDs or MDP2 scene fields.
     """
 
     def register(warp_func):
         _TERMS[manager_func] = mdp2.Term(warp=warp_func)
+        _PARAM_BINDERS[manager_func] = bind
         return warp_func
 
     return register
@@ -162,7 +169,8 @@ def _bind(env, cfg, term, make):
     robot = mdp2.Entity(asset_cfg.name if asset_cfg else "robot")
     sensor_cfg = p.get("sensor_cfg")
     sensor = mdp2.Entity(sensor_cfg.name) if sensor_cfg else None
-    inputs, params = {}, {}
+    bind = _PARAM_BINDERS.get(cfg.func if isinstance(cfg.func, FunctionType) else type(cfg.func))
+    inputs, params = {}, bind(env, p) if bind else {}
     if cfg.func is rewards.body_flat_orientation_l2:
         params["contacts"] = (
             env.scene[sensor.name].data.current_contact_time.warp

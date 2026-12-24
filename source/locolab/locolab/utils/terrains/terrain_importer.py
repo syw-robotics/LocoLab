@@ -24,6 +24,9 @@ import isaaclab.sim as sim_utils
 from isaaclab.markers import VisualizationMarkers
 from isaaclab.markers.config import FRAME_MARKER_CFG
 from isaaclab.terrains.utils import create_prim_from_mesh
+from isaaclab.utils.warp import convert_to_warp_mesh
+
+from .ceiling import build_ceiling_map
 
 if TYPE_CHECKING:
     from .terrain_importer_cfg import TerrainImporterCfg
@@ -100,6 +103,8 @@ class TerrainImporter:
         self.terrain_prim_paths = list()
         self.terrain_origins = None
         self.terrain_mesh = None  # set when cfg.retain_mesh keeps a copy for external viewers
+        self.ground_mesh = None
+        self.ceiling_map = None
         self.env_origins = None  # assigned later when `configure_env_origins` is called
         self.env_terrain_indices = None  # assigned later when `configure_env_origins` is called
         self.terrain_origin_indices = None  # assigned later when `configure_env_origins` is called
@@ -332,6 +337,12 @@ class TerrainImporter:
             )
         # store the mesh name
         self.terrain_prim_paths.append(prim_path)
+
+        # Only height scanners use this shared BVH. Cameras and physics keep the complete mesh.
+        ceiling = mesh.face_attributes.get("is_ceiling")
+        if ceiling is not None and ceiling.any():
+            self.ground_mesh = convert_to_warp_mesh(mesh.vertices, mesh.faces[~ceiling], self.device)
+            self.ceiling_map = build_ceiling_map(mesh, ceiling, self.device)
 
         # import the mesh
         create_prim_from_mesh(

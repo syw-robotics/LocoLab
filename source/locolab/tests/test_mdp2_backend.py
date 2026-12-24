@@ -101,7 +101,19 @@ def test_fallback_before_scene_creation(manager_task, monkeypatch, capsys, setti
     manager.assert_called_once_with(cfg=cfg)
 
 
-@pytest.mark.parametrize("task", ["Velocity-Flat-Go2", "Velocity-Rough-Go2", "Tracking-Flat-G1"])
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Velocity-Flat-AS2",
+        "Velocity-Flat-B2",
+        "Velocity-Flat-G1",
+        "Velocity-Flat-Go2",
+        "Velocity-Rough-Go2",
+        "Velocity-Flat-Go2W",
+        "Velocity-Rough-Go2W",
+        "Tracking-Flat-G1",
+    ],
+)
 def test_default_tasks_pass_native_preflight(task, monkeypatch):
     import locolab.tasks  # noqa: F401
 
@@ -111,7 +123,28 @@ def test_default_tasks_pass_native_preflight(task, monkeypatch):
     assert isinstance(result, native.NativeManagerTaskEnv)
 
 
-@pytest.mark.parametrize("task", ["Velocity-Flat-G1", "Velocity-Rough-Go2W"])
+def test_go2_flat_steel_bvh_default_and_override():
+    import locolab.tasks  # noqa: F401
+
+    overrides = ["physics=newton_steel"]
+    flat, _ = resolve_task_config("Velocity-Flat-Go2", "z_rl_cfg_entry_point", overrides=overrides)
+    assert flat.sim.physics.bvh_constructor_geometry == "sah"
+    overrides.append("env.sim.physics.bvh_constructor_geometry=cubql")
+    custom, _ = resolve_task_config("Velocity-Flat-Go2", "z_rl_cfg_entry_point", overrides=overrides)
+    assert custom.sim.physics.bvh_constructor_geometry == "cubql"
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Velocity-Flat-AS2",
+        "Velocity-Flat-B2",
+        "Velocity-Flat-G1",
+        "Velocity-Flat-Go2",
+        "Velocity-Rough-Go2",
+        "Velocity-Rough-Go2W",
+    ],
+)
 def test_steel_contact_capacity_uses_runtime_world_count(task, monkeypatch):
     import locolab.tasks  # noqa: F401
 
@@ -133,6 +166,24 @@ def test_steel_contact_capacity_uses_runtime_world_count(task, monkeypatch):
     physics.solver_cfg.contact_gap_gate = 0.01
     make_mdp_env(task, cfg, "mdp2")
     assert physics.collision_cfg is None
+
+
+@pytest.mark.parametrize("task", ["Velocity-Flat-Go2", "Velocity-Flat-Go2W"])
+@pytest.mark.parametrize("robots, width, expected", [(4096, 256, 32), (8192, 256, 256), (4096, 64, 64)])
+def test_velocity_steel_block_size(task, robots, width, expected, monkeypatch):
+    import locolab.tasks  # noqa: F401
+
+    cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=["physics=newton_steel"])
+    env = Mock()
+    backend = env.sim.backend_manager.backend
+    backend.device.is_cuda, backend.device.sm_count = True, 128
+    backend.model.articulation_count = robots
+    backend.solver._serial_kernel_block_dim = width
+    monkeypatch.setattr(native, "NativeManagerTaskEnv", Mock(return_value=env))
+    make_mdp_env(task, cfg, "mdp2")
+    assert backend.solver._serial_kernel_block_dim == expected
+    if task == "Velocity-Flat-Go2W":
+        assert cfg.sim.physics.collision_cfg is None
 
 
 def test_mdp2_preserves_external_runtime(manager_task, capsys):

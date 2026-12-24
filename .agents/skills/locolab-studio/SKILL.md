@@ -58,6 +58,8 @@ Write `camera.json`. This six-second example follows a Go2 moving toward negativ
 - `fov` is vertical, 15–85 degrees. Start near 35°. Scale distance with `scene.extent`. For a wider shot, move back before increasing FOV.
 - `orbit` uses shortest angular arcs. Add intermediate keys every 90° for a full circle. `spline` interpolates eye and target in XYZ. Check that the path clears terrain.
 - Optional `scene` accepts Studio appearance settings. Themes are Pearl, Onyx, Sky and Sand. Choose contrast against the robot.
+- Set `floorRoughness` from 0 for soft highlights to 1 for a matte floor. Try `"terrainColor": "#48525d", "floorRoughness": 0.35`.
+- Use `"grid": true, "gridStyle": "cross", "gridSize": 0.5, "gridRadius": 10` for corner crosses. The default style is `"square"`. Cell size (0.1–5) and radius (1–50) are in meters. The grid starts off on terrain meshes.
 
 ## Select environments and overlays
 

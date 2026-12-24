@@ -11,6 +11,31 @@ terrain representation:
 `__init__.py` exports concrete `*TerrainCfg` classes for use by training terrain
 configs.
 
+## Overhead obstacles
+
+`MeshRandomCeilingObstaclesTerrainCfg` tags every face of each suspended block.
+For a custom terrain, set `block.face_attributes["is_ceiling"] = np.ones(len(block.faces), dtype=bool)`
+before returning the meshes. Leave solid steps and supporting walls untagged.
+
+With LocoLab's Newton environments (`make_mdp_env`, Torch or MDP2), the
+`height_scanner` and `*_height_scanner` sensors share a ground mesh that omits
+those faces. Physics and depth cameras still see the full mesh. Add this optional
+term alongside `height_scan` in a velocity observation group.
+
+```python
+clearance = SymmObsTerm(
+    func=mdp.ceiling_clearance,
+    params={"sensor_cfg": SceneEntityCfg("height_scanner"), "max_clearance": 0.8},
+    symmetry_transform=symmetry.height_scan_y,
+)
+```
+
+The term returns one distance in metres per ray, in the same order as the ground
+scan. The static map samples the lowest overhead surface at 5 cm cell centres
+and subtracts the local ground hit height. Use obstacles wide enough to be
+sampled by both the map and the scanner. Open sky, missed ground rays and
+terrains without ceilings return `max_clearance` (default 2 m).
+
 ## Preview
 
 Run from the repository root with the IsaacLab Python environment (no IsaacSim

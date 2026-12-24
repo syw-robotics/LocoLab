@@ -22,7 +22,7 @@ def main(*, add_arguments=None, configure=None):
     import argparse
     import os
 
-    from locolab.entrypoints.common.cli import add_play_args
+    from locolab.entrypoints.common.cli import add_play_args, parse_task_args
     from locolab.entrypoints.common.playback import resolve_play_config
     from locolab.utils.startup import (
         PLAY_NUM_STAGES,
@@ -47,13 +47,11 @@ def main(*, add_arguments=None, configure=None):
     cli_args.add_rsl_rl_args(parser)
     # append simulation launcher cli args
     add_launcher_args(parser)
-    # parse the arguments
-    from isaaclab_tasks.utils.hydra import setup_preset_cli
 
     if add_arguments is not None:
         add_arguments(parser)
 
-    args_cli, hydra_args = setup_preset_cli(parser)
+    args_cli, hydra_args = parse_task_args(parser)
     common.set_hydra_args(hydra_args)
 
     from isaaclab.utils.assets import retrieve_file_path

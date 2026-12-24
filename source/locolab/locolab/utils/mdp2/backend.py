@@ -53,11 +53,35 @@ def make_mdp_env(task: str, env_cfg, backend: str):
     """Construct the selected environment after simulation launch."""
     import gymnasium as gym
 
+    from locolab.utils.physics import NablaSolverCfg
+
+    if hasattr(env_cfg, "sim") and isinstance(getattr(env_cfg.sim.physics, "solver_cfg", None), NablaSolverCfg):
+        from locolab.utils.terrains.locolab_terrains import HfFlatRoughTerrainCfg
+
+        # Only the standard Flat tasks' noisy ground may be replaced by the compiled plane.
+        terrain = env_cfg.scene.terrain
+        if terrain.terrain_type != "plane":
+            generator = terrain.terrain_generator
+            if (
+                terrain.terrain_type != "generator"
+                or generator is None
+                or set(generator.sub_terrains) != {"flat_rough"}
+                or not isinstance(generator.sub_terrains["flat_rough"], HfFlatRoughTerrainCfg)
+            ):
+                raise ValueError(f"newton_nabla does not support rough terrain for {task}. Use newton_mjwarp.")
+            print("[Nabla] Using a plane in place of the generated flat terrain.", flush=True)
+            terrain.terrain_type = "plane"
+            terrain.terrain_generator = None
     if getattr(env_cfg, "patr", False):
         env_cfg = copy.deepcopy(env_cfg)
         env_cfg.enable_patr()
     if backend == "torch":
-        return gym.make(task, cfg=env_cfg)
+        env = gym.make(task, cfg=env_cfg)
+        if getattr(env.unwrapped.scene.terrain, "ground_mesh", None) is not None:
+            from .envs.height_scanner import bind_ground_scanners
+
+            bind_ground_scanners(env.unwrapped.scene)
+        return env
     if backend != "mdp2":
         raise ValueError(f"Unknown MDP backend: {backend!r}")
     from gymnasium.envs.registration import load_env_creator
@@ -101,19 +125,23 @@ def make_mdp_env(task: str, env_cfg, backend: str):
 
 def _make_manager_env(task, env_cfg):
     """Both LocoLab adapters inherit Isaac Lab's MDP2RLEnv."""
-    from isaaclab_newton.physics import NewtonCollisionPipelineCfg, SteelSolverCfg
+    from isaaclab_newton.physics import SteelSolverCfg
 
     from .envs.native import NativeManagerTaskEnv
+    from .envs.steel import overlap_steel_contacts, size_steel_contact_buffer
 
-    if task in ("Velocity-Flat-G1", "Velocity-Rough-Go2W"):
-        physics = env_cfg.sim.physics
-        solver = physics.solver_cfg
-        if isinstance(solver, SteelSolverCfg) and solver.contact_gap_gate is None and physics.collision_cfg is None:
-            # Without gap filtering, each contact in these scenes needs at least one Steel row.
-            # Newton writes the entire contact-force buffer every substep, including unused slots.
-            physics.collision_cfg = NewtonCollisionPipelineCfg(
-                rigid_contact_max=env_cfg.scene.num_envs * solver.articulation_constraint_max
-            )
+    velocity_steel = task in (
+        "Velocity-Flat-AS2",
+        "Velocity-Flat-B2",
+        "Velocity-Flat-G1",
+        "Velocity-Flat-Go2",
+        "Velocity-Rough-Go2",
+        "Velocity-Flat-Go2W",
+        "Velocity-Rough-Go2W",
+    ) and isinstance(env_cfg.sim.physics.solver_cfg, SteelSolverCfg)
+    # Go2W on a plane already has a smaller Newton contact buffer.
+    if velocity_steel and task != "Velocity-Flat-Go2W":
+        size_steel_contact_buffer(env_cfg)
 
     prefix = f"[MDP2] {task} | Isaac Lab MDP2RLEnv"
     try:
@@ -126,6 +154,16 @@ def _make_manager_env(task, env_cfg):
             flush=True,
         )
     else:
+        if velocity_steel:
+            backend = env.sim.backend_manager.backend
+            overlap_steel_contacts(backend)
+            # Steel uses one thread per robot here. Spread small batches across more SMs before graph capture.
+            if (
+                getattr(backend.solver, "_serial_kernel_block_dim", None) == 256
+                and backend.device.is_cuda
+                and backend.model.articulation_count <= 32 * backend.device.sm_count
+            ):
+                backend.solver._serial_kernel_block_dim = 32
         print(
             f"{prefix} | native\n"
             "       LocoLab converted the manager config to mdp2.TaskCfg. Isaac Lab MDP2 runs the full control step.",

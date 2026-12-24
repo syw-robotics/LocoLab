@@ -9,5 +9,13 @@
 """LocoLab: locomotion environments and utilities on Isaac Lab.
 
 Import ``locolab.tasks`` to register Gym environments and installed
-``locolab.tasks`` plugins. The package root stays passive and does not load Isaac Sim.
+``locolab.tasks`` plugins. The package root does not load Isaac Sim.
 """
+
+from pathlib import Path
+import sys
+
+# Select the private copy before Isaac Lab imports Newton, only in LocoLab processes.
+_steel = Path(sys.prefix) / "share/locolab/steel"
+if "newton" not in sys.modules and (_steel / "newton/__init__.py").is_file():
+    sys.path.insert(0, str(_steel))

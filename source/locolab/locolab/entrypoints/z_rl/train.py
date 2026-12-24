@@ -19,7 +19,7 @@ def main(*, add_arguments=None, configure=None):
     import argparse
     import sys
 
-    from locolab.entrypoints.common.cli import add_train_args
+    from locolab.entrypoints.common.cli import add_train_args, parse_task_args
     from locolab.utils.mdp2.backend import apply_mdp_backend
     from locolab.utils.remote_checkpoint import download_remote_checkpoint
     from locolab.utils.startup import (
@@ -47,12 +47,11 @@ def main(*, add_arguments=None, configure=None):
     cli_args.add_z_rl_args(parser)
     # append simulation launcher cli args
     add_launcher_args(parser)
-    from isaaclab_tasks.utils.hydra import setup_preset_cli
 
     if add_arguments is not None:
         add_arguments(parser)
 
-    args_cli, hydra_args = setup_preset_cli(parser)
+    args_cli, hydra_args = parse_task_args(parser)
 
     common.set_hydra_args(hydra_args)
 
@@ -171,7 +170,7 @@ def _configure_curriculum_checkpoint(runner, env, *, resume, mdp_backend):
         def snapshot():
             return {name: group.checkpoint() for name, group in env.groups.items()}
 
-    elif getattr(env, "native_task", False) and env.curriculum_manager.active_terms:
+    elif getattr(env, "native_task", False) and env.curriculum_manager.active_terms and not resume_field_paths(env):
         if native_state:
             env.restore(native_state)
             env.reset()

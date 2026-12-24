@@ -30,11 +30,11 @@ class NoisyRayCasterCamera:
     """Compose noise processing with the active Isaac Lab ray-camera backend."""
 
     @classmethod
-    def resolve_class(cls):
-        return type(cls.__name__, (_NoisyRayCasterCameraMixin, RayCasterCamera.resolve_class()), {})
+    def resolve_class(cls, sim=None):
+        return type(cls.__name__, (_NoisyRayCasterCameraMixin, RayCasterCamera.resolve_class(sim=sim)), {})
 
-    def __new__(cls, cfg):
-        return cls.resolve_class()(cfg)
+    def __new__(cls, cfg, sim):
+        return cls.resolve_class(sim)(cfg, sim)
 
 
 class _NoisyRayCasterCameraMixin(NoisyCameraMixin):

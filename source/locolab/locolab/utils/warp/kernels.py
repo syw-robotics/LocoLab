@@ -6,6 +6,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
+import torch
 import warp as wp
 
 
@@ -17,7 +18,12 @@ def launch_warp_on_torch_stream(kernel, *, dim: int, inputs: list, device) -> No
     """
     device_str = str(device)
     if device_str.startswith("cuda"):
-        wp.launch(kernel, dim=dim, inputs=inputs, device=device_str, stream=wp.stream_from_torch())
+        # Rewrapping a stream during Warp capture unregisters it when the temporary wrapper dies.
+        stream = wp.get_stream(device_str)
+        current = torch.cuda.current_stream(device_str)
+        if stream.cuda_stream != current.cuda_stream:
+            stream = wp.stream_from_torch(current)
+        wp.launch(kernel, dim=dim, inputs=inputs, device=device_str, stream=stream)
     else:
         wp.launch(kernel, dim=dim, inputs=inputs, device=device_str)
 

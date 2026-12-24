@@ -212,6 +212,82 @@ def self_collision(env, cfg):
 
 
 @wp.func
+def track_planar_velocity(
+    world: int,
+    command: wp.array2d(dtype=float),
+    root_link_pose_w: wp.array(dtype=wp.transform),
+    root_com_vel_w: wp.array(dtype=wp.spatial_vector),
+    scale: float,
+):
+    rotation = wp.transform_get_rotation(root_link_pose_w[world])
+    velocity = wp.quat_rotate_inv(rotation, wp.spatial_top(root_com_vel_w[world]))
+    x = wp.abs(command[world, 0] - velocity[0])
+    y = wp.abs(command[world, 1] - velocity[1])
+    drift = wp.max(1.0 - wp.abs(command[world, 0]) / 0.25, 0.0) * wp.min(x, 0.40)
+    return 0.4 / (1.0 + (x / scale) * (x / scale)) + 0.6 * wp.exp(-y / scale) - 1.8 * drift
+
+
+@wp.func
+def wheel_contact_pattern(
+    world: int,
+    command: wp.array2d(dtype=float),
+    current_contact_time: wp.array2d(dtype=float),
+    current_air_time: wp.array2d(dtype=float),
+    last_air_time: wp.array2d(dtype=float),
+    sensor_ids: wp.array(dtype=int),
+    contact_window: float,
+):
+    demand = wp.min((wp.abs(command[world, 1]) + 0.20 * wp.abs(command[world, 2])) / 0.30, 1.0)
+    steps, swing, airborne = float(0), float(0), float(0)
+    for k in range(sensor_ids.shape[0]):
+        j = sensor_ids[k]
+        contact = current_contact_time[world, j]
+        if contact > 0.0 and contact < contact_window:
+            steps += wp.clamp(last_air_time[world, j] - 0.07, 0.0, 0.17)
+        air = current_air_time[world, j]
+        if air > 0.04:
+            airborne += 1.0
+        swing += wp.min(air / 0.07, 1.0) * wp.clamp((0.28 - air) / 0.10, 0.0, 1.0)
+    stepping = steps + 0.10 * (swing - wp.max(airborne - 2.0, 0.0))
+    return demand * stepping - 0.025 * (1.0 - demand) * airborne
+
+
+@wp.func
+def wheel_lateral_slip(
+    world: int,
+    body_link_pose_w: wp.array2d(dtype=wp.transform),
+    body_com_vel_w: wp.array2d(dtype=wp.spatial_vector),
+    current_contact_time: wp.array2d(dtype=float),
+    sensor_ids: wp.array(dtype=int),
+    body_ids: wp.array(dtype=int),
+):
+    total = float(0)
+    for k in range(sensor_ids.shape[0]):
+        if current_contact_time[world, sensor_ids[k]] > 0.0:
+            body = body_ids[k]
+            rotation = wp.transform_get_rotation(body_link_pose_w[world, body])
+            axle = wp.quat_rotate(rotation, wp.vec3(0.0, 1.0, 0.0))
+            slip = wp.dot(wp.spatial_top(body_com_vel_w[world, body]), axle)
+            total += slip * slip
+    return total
+
+
+@wp.func
+def feet_standing_contact(
+    world: int,
+    current_contact_time: wp.array2d(dtype=float),
+    sensor_ids: wp.array(dtype=int),
+    standing: wp.array(dtype=bool),
+):
+    total = float(0)
+    if standing[world]:
+        for k in range(sensor_ids.shape[0]):
+            if current_contact_time[world, sensor_ids[k]] <= 0.0:
+                total += 1.0
+    return total
+
+
+@wp.func
 def feet_flight(world: int, current_contact_time: wp.array2d(dtype=float), sensor_ids: wp.array(dtype=int)):
     for k in range(sensor_ids.shape[0]):
         if current_contact_time[world, sensor_ids[k]] > 0.0:

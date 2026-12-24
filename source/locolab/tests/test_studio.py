@@ -95,7 +95,11 @@ def test_studio_appearance_is_per_task(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     host = "127.0.0.1"
     scene = {"task": "lab/hand"}
-    settings = {"theme": "Sand", "exposure": 0.8, "roughness": 0.6, "grid": False, "gridRadius": 2.25}
+    settings = {
+        "theme": "Sand", "exposure": 0.8, "roughness": 0.6,
+        "floorRoughness": 0.3,
+        "grid": False, "gridRadius": 2.25, "gridStyle": "cross", "gridSize": 0.75,
+    }
 
     def appearance(server):
         with urlopen(f"http://{host}:{server.port}/scene.json", timeout=3) as response:
@@ -106,11 +110,12 @@ def test_studio_appearance_is_per_task(tmp_path, monkeypatch):
         assert not (tmp_path / "locolab").exists()
         with connect(f"ws://{host}:{first.port}/stream") as ws:
             assert first.commands.get(timeout=3) == "connected"
-            ws.send("appearance " + json.dumps(settings))
+            ws.send("appearance " + json.dumps(dict(settings, floorMetalness=0.15, floorReflectivity=0.85)))
             assert ws.recv(timeout=3) == "saved"
             assert first.commands.empty()
-            ws.send('appearance {"exposure":-1}')
-            assert ws.recv(timeout=3) == "save failed"
+            for invalid in ({"exposure": -1}, {"gridStyle": "dots"}, {"gridSize": 0}, {"floorRoughness": 1.1}):
+                ws.send("appearance " + json.dumps(invalid))
+                assert ws.recv(timeout=3) == "save failed"
             assert appearance(first) == settings
         with closing(StudioServer(host, 0, None, {"task": "other"})) as other:
             assert appearance(other) == {}

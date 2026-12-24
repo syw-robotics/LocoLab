@@ -1,10 +1,10 @@
-"""Bind the joint-position actions used by locomotion and reference tracking."""
+"""Bind the joint position and velocity actions used by locomotion and reference tracking."""
 
 import torch
 import warp as wp
 from isaaclab_experimental import mdp2
 
-from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction
+from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction, JointVelocityAction
 
 from locolab.tasks.manager_based.locomotion.tracking.mdp.actions import TrackingJointPositionAction
 from locolab.tasks.manager_based.locomotion.velocity.mdp.actions.delayed_actions import (
@@ -13,9 +13,9 @@ from locolab.tasks.manager_based.locomotion.velocity.mdp.actions.delayed_actions
 )
 
 
-@wp.func
-def _position(
-    world: int,
+@wp.kernel
+def _joint_targets(
+    mask: wp.array(dtype=bool),
     action: wp.array2d(dtype=float),
     target: wp.array2d(dtype=float),
     raw: wp.array2d(dtype=float),
@@ -30,27 +30,44 @@ def _position(
     delay: wp.array(dtype=wp.int64),
     history: wp.array3d(dtype=float),
 ):
-    for j in range(action.shape[1]):
-        joint = ids[j]
-        a = action[world, j]
-        raw[world, j] = a
-        base = offset[world, j]
-        if reference.shape[0] > 0:
-            base = reference[frames[world], j]
-        value = a * scale[world, j] + base
-        if clip.shape[0] > 0:
-            limits = clip[world, j]
-            value = wp.clamp(value, limits[0], limits[1])
-        processed[world, j] = value
-        if history.shape[0] > 0:
-            for h in range(history.shape[1] - 1):
-                idx = history.shape[1] - 1 - h
-                history[world, idx, j] = history[world, idx - 1, j]
-            history[world, 0, j] = value
-            value = history[world, delay[world], j]
-        if bias.shape[0] > 0:
-            value -= bias[world, joint]
-        target[world, joint] = value
+    world, j = wp.tid()
+    if mask and not mask[world]:
+        return
+    joint = ids[j]
+    a = action[world, j]
+    raw[world, j] = a
+    base = offset[world, j]
+    if reference.shape[0] > 0:
+        base = reference[frames[world], j]
+    value = a * scale[world, j] + base
+    if clip.shape[0] > 0:
+        limits = clip[world, j]
+        value = wp.clamp(value, limits[0], limits[1])
+    processed[world, j] = value
+    if history.shape[0] > 0:
+        for h in range(history.shape[1] - 1):
+            idx = history.shape[1] - 1 - h
+            history[world, idx, j] = history[world, idx - 1, j]
+        history[world, 0, j] = value
+        value = history[world, delay[world], j]
+    if bias.shape[0] > 0:
+        value -= bias[world, joint]
+    target[world, joint] = value
+
+
+def _joint_action(
+    mask, action, target, raw, processed, ids, scale, offset, clip, bias, frames, reference, delay, history
+):
+    # Parallelize the joints as well as the worlds. Only the delay line within each joint is serial.
+    args = [mask, action, target, raw, processed, ids, scale, offset, clip, bias, frames, reference, delay, history]
+    wp.launch(_joint_targets, dim=action.shape, inputs=args, device=action.device)
+
+
+@wp.func
+def _delay_rng(world: int, seed: int, count: wp.array(dtype=int)):
+    offset = world + count[world] * count.shape[0]
+    count[world] += 1
+    return wp.rand_init(seed ^ 0x3A51, offset)
 
 
 @wp.kernel
@@ -65,8 +82,7 @@ def _reset_delay(
     history: wp.array3d(dtype=float),
 ):
     w = ids[wp.tid()]
-    delay[w] = wp.int64(wp.randi(wp.rand_init(seed ^ 0x3A51, int(w) + count[w] * count.shape[0]), low, high + 1))
-    count[w] += 1
+    delay[w] = wp.int64(wp.randi(_delay_rng(w, seed, count), low, high + 1))
     for h in range(history.shape[1]):
         for j in range(history.shape[2]):
             history[w, h, j] = processed[w, j]
@@ -100,13 +116,18 @@ class WarpDelayedAction(DelayedAction):
         )
 
 
-def position_actions(manager):
+def joint_actions(manager):
     actions = {}
     for name in manager.active_terms:
         outer = manager.get_term(name)
         delayed = type(outer) is WarpDelayedAction
         term = outer._term if delayed else outer
-        if type(term) not in (JointPositionAction, EncoderBiasJointPositionAction, TrackingJointPositionAction):
+        if type(term) not in (
+            JointPositionAction,
+            JointVelocityAction,
+            EncoderBiasJointPositionAction,
+            TrackingJointPositionAction,
+        ):
             return None
 
         def array(tensor, dtype, ndim):
@@ -138,16 +159,22 @@ def position_actions(manager):
             delay=array(outer.delay_steps if delayed else None, wp.int64, 1),
             history=array(outer.action_history if delayed else None, wp.float32, 3),
         )
+        # MDP2 only exposes position and effort targets through its scene schema.
+        if type(term) is JointVelocityAction:
+            params["target"] = term._asset.actuators.target_command.velocity.warp
+            outputs = {}
+        else:
+            outputs = {"target": mdp2.Entity(term.cfg.asset_name).joint_pos_target}
         actions[name] = mdp2.Action(
-            mdp2.Term(warp=_position, shape=("worlds", term.action_dim)),
-            outputs={"target": mdp2.Entity(term.cfg.asset_name).joint_pos_target},
+            mdp2.Term(warp=_joint_action, shape=("worlds", term.action_dim)),
+            outputs=outputs,
             params=params,
         )
     return actions
 
 
 @wp.func
-def _reset_position(
+def _reset_joint_action(
     world: int,
     raw: wp.array2d(dtype=float),
     previous: wp.array2d(dtype=float),
@@ -156,21 +183,32 @@ def _reset_position(
     history: wp.array3d(dtype=float),
     low: int,
     high: int,
+    seed: int,
+    count: wp.array(dtype=int),
     rng: wp.int32,
 ):
     for j in range(raw.shape[1]):
         raw[world, j] = 0.0
         previous[world, j] = 0.0
     if history.shape[0] > 0:
-        delay[world] = wp.int64(wp.randi(wp.rand_init(rng), low, high + 1))
+        if count.shape[0] > 0:
+            state = _delay_rng(world, seed, count)
+        else:
+            state = wp.rand_init(rng)
+        delay[world] = wp.int64(wp.randi(state, low, high + 1))
         for h in range(history.shape[1]):
             for j in range(history.shape[2]):
                 history[world, h, j] = processed[world, j]
 
 
-def position_reset(term, action, previous):
+def joint_action_reset(term, action, previous, *, multiple):
     """Re-prime the physics-step delay line when MDP2 resets a world."""
     low, high = term.cfg.delay_range if isinstance(term, WarpDelayedAction) else (0, 0)
     buffers = {name: action.params[name] for name in ("raw", "processed", "delay", "history")}
     buffers["previous"] = wp.from_torch(previous)
-    return mdp2.Event(mdp2.Term(warp=_reset_position, random=True), params=dict(buffers, low=low, high=high))
+    # Keep WarpDelayedAction's common per-world draw across mixed position and velocity commands.
+    if multiple and isinstance(term, WarpDelayedAction):
+        buffers.update(seed=term._reset_seed, count=term._count)
+    else:
+        buffers.update(seed=0, count=wp.empty(0, dtype=int, device=term.device))
+    return mdp2.Event(mdp2.Term(warp=_reset_joint_action, random=True), params=dict(buffers, low=low, high=high))
