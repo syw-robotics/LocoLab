@@ -140,6 +140,34 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 
     LocoLab provides additional preset terrain types beyond IsaacLab's defaults, including custom height-field and mesh terrains. See the [terrain README](source/locolab/locolab/utils/terrains/locolab_terrains/README.md).
 
+<!-- ### NablaEngine for flat locomotion tasks -->
+<!--  -->
+<!-- Select `--physics newton_nabla` for Z-RL PPO training and playback. The [solver](source/locolab/locolab/utils/nabla.py) runs collision and forward dynamics in NablaEngine. Newton supplies the scene, controls, forward kinematics and contact sensors. MJWarp remains the default. -->
+<!--  -->
+<!-- | Tasks | `--mdp_backend torch` | `--mdp_backend mdp2` | -->
+<!-- | --- | --- | --- | -->
+<!-- | `Tracking-Flat-G1`, `Velocity-Flat-Go2`, `Velocity-Flat-AS2`, `Velocity-Flat-B2` | Torch managers | Native MDP2 | -->
+<!-- | `Velocity-Flat-G1` | Torch managers | LocoLab `mdp2_compat` preserves manager terms | -->
+<!--  -->
+<!-- **Terrain changes with this preset.** The Z-RL entry points use a plane for all five tasks, including Go2, AS2 and B2 whose default Flat scenes have random bumps. Selecting `newton_nabla` for Rough tasks or Go2W raises a configuration error. Use `newton_mjwarp` for these tasks. -->
+<!--  -->
+<!-- Use the same NablaEngine checkout for compilation and training (tested with 1.0.5). From the activated Isaac Lab environment, fetch the required robot assets as above, then [export](scripts/tools/nabla/export_quadruped.py) the quadrupeds you want. G1 uses the NablaEngine fixture and skips export. [Build](scripts/tools/nabla/build.py) once per robot and GPU architecture with `nvcc` on PATH or set `NVCC`. Run this step in isolation to keep Isaac Lab's MuJoCo installation intact. -->
+<!--  -->
+<!-- ```bash -->
+<!-- export PYTHONPATH="$HOME/.gitrepos/NablaEngine/src${PYTHONPATH:+:$PYTHONPATH}" -->
+<!-- arch=$(python -c 'import torch; print("sm_%d%d" % torch.cuda.get_device_capability())') -->
+<!-- python scripts/tools/nabla/export_quadruped.py Go2 AS2 B2 -->
+<!-- uv run --isolated --no-project --python 3.12 --with mujoco==3.17.0 --with "numpy>=2.2" \ -->
+<!--     scripts/tools/nabla/build.py --arch "$arch" G1 Go2 AS2 B2 -->
+<!--  -->
+<!-- python scripts/z_rl/train.py --task Velocity-Flat-Go2 --physics newton_nabla --mdp_backend mdp2 -->
+<!-- python scripts/z_rl/train.py --task Tracking-Flat-G1 --physics newton_nabla --mdp_backend torch -->
+<!-- ``` -->
+<!--  -->
+<!-- Keep the same `PYTHONPATH` and Nabla cache (`DK_CACHE_DIR`, default `~/.cache/nablaengine`) when training. Repeat setup after changing the engine, assets, drives or build scripts. Nabla loads one compiled model per process. -->
+<!--  -->
+<!-- The models use a 5 ms step and a pyramidal friction cone. The adapter uses one mean foot friction coefficient per world, mass-scaled principal inertia, COM offsets and a base or torso wrench. Quadrupeds also pass per-world drive gains, armature and joint friction. On Go2, B2 and AS2 the compiled calf includes the welded foot mass, with a fixed composite COM and separate foot contact readings. Per-shape restitution and gradients through the environment are outside this preset's scope. -->
+<!--  -->
 <!-- ### Z-RL PPO acceleration -->
 <!--  -->
 <!-- These are the defaults for the built-in tasks on a single CUDA GPU. -->
@@ -241,7 +269,7 @@ Run `python scripts/z_rl/train.py --help` (or `play.py`) for every flag. The tab
 | `--task` | Registered Gym task id (required). |
 | `--num_envs` | Number of parallel environments. |
 | `--device` | Simulation device, e.g. `cuda:0` or `cpu` (default `cuda:0` on Linux). |
-| `--physics` | Locomotion presets include `newton_mjwarp` (default), `newton_steel`, and `ovphysx` (alias `physx`). See [`physics.py`](source/locolab/locolab/utils/physics.py). |
+| `--physics` | Locomotion presets include `newton_mjwarp` (default), `newton_steel`, `ovphysx` (alias `physx`) and [`newton_nabla` for flat locomotion](#nablaengine-for-flat-locomotion-tasks). See [`physics.py`](source/locolab/locolab/utils/physics.py). |
 | `--mdp_backend torch` / `--mdp_backend mdp2` | Torch managers by default. MDP2 requires Newton and selects native execution or manager compatibility at startup. |
 | `--agent NAME` | Full registry key or a registered short name. For example, Z-RL expands `custom` to `z_rl_custom_cfg_entry_point`. |
 | `--run_timestamp` | Training run folder timestamp. Pass the same value to all distributed ranks. |

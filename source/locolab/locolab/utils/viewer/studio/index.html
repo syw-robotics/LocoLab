@@ -23,6 +23,7 @@
   <div class="glass" id="environments" popover>
     <label>Focus<select id="env" aria-label="Environment"></select></label>
     <label id="all-row">All environments<input type="checkbox" id="all"></label>
+    <label>Camera<select id="space"><option value="robot">Follow robot</option><option value="world">Fixed world</option></select></label>
   </div>
   <aside class="glass" hidden id="inspector">
     <div class="row"><h2 id="panel-title"></h2><button id="close" title="Close" data-icon="close"></button></div>
@@ -49,13 +50,14 @@
         <input type="color" id="terrain-color">
         <button id="terrain-reset" title="Use the theme's ground color">Reset</button>
       </div>
+      <div id="floor-material"></div>
       <label>Soft shadows<input type="checkbox" id="shadows" checked></label>
-      <div id="grid-row">
-        <label>Ground grid<input type="checkbox" id="grid" checked></label>
-        <div id="grid-range">
-          <label for="grid-radius">Grid radius<output id="radius-value" for="grid-radius"></output></label>
-          <input type="range" id="grid-radius" min="1" max="50" step=".25">
-        </div>
+      <label>Ground grid<input type="checkbox" id="grid" checked></label>
+      <div id="grid-range">
+        <label>Grid style<select id="grid-style">
+          <option value="square">Squares</option><option value="cross">Corner crosses</option>
+        </select></label>
+        <div id="grid-spacing"></div>
       </div>
       <button class="wide" id="hide">Hide controls <kbd>H</kbd></button>
     </div>
@@ -64,7 +66,6 @@
       <div id="terms"></div>
     </div>
     <div id="camera" hidden>
-      <label>Reference<select id="space"><option value="robot">Follow robot</option><option value="world">Fixed world</option></select></label>
       <label>Auto orbit<input type="checkbox" id="orbit"></label>
       <label>Field of view<output id="angle">40°</output></label>
       <input type="range" id="fov" min="15" max="85" value="40" aria-label="Field of view">

@@ -1,4 +1,4 @@
-import { createScene, decode, defaults, markerColor, themes, type SceneInfo, type Frame, type Studio, type Style, type Theme } from "./scene"
+import { createScene, decode, markerColor, themes, type SceneInfo, type Frame, type Studio, type Style, type Theme } from "./scene"
 import { cameraEditor } from "./camera"
 
 const $ = (id: string) => document.getElementById(id)!
@@ -64,24 +64,26 @@ button("hide").onclick = () => {
 button("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
 
 function appearance(studio: Studio, info: SceneInfo, persist: (message: string) => void) {
-  const {look, applyAppearance} = studio
+  const {defaults, look, applyAppearance} = studio
   const tone = $("tone") as HTMLSelectElement
-  const radius = input("grid-radius")
+  const gridStyle = $("grid-style") as HTMLSelectElement
   const terrain = input("terrain-color")
-  $("grid-row").hidden = !!info.terrain
   $("all-row").hidden = info.count === 1
   function save() {
     const changes = Object.entries(look).filter(([key, value]) => defaults[key as keyof typeof defaults] !== value)
     persist("appearance " + JSON.stringify(Object.fromEntries(changes)))
   }
   const sliders = [
-    ["exposure", "Exposure", "lighting"],
+    ["exposure", "Exposure", "lighting", "0.25"],
     ["key", "Key light", "lights"], ["fill", "Fill light", "lights"],
     ["rim", "Rim light", "lights"], ["environment", "Environment", "lights"],
     ["roughness", "Roughness", "material"], ["metalness", "Metalness", "material"],
+    ["floorRoughness", "Roughness", "floor-material"],
+    ["gridSize", "Cell size (m)", "grid-spacing", "0.1", "5"],
+    ["gridRadius", "Grid radius (m)", "grid-spacing", "1", "50", "0.25"],
   ] as const
-  const refresh = sliders.map(([key, title, group]) => {
-    const material = group === "material"
+  const refresh = sliders.map(([key, title, group, min, max, step]) => {
+    const multiplier = group === "lighting" || group === "lights"
     const row = document.createElement("div")
     row.className = "slider"
     const label = document.createElement("label")
@@ -89,13 +91,14 @@ function appearance(studio: Studio, info: SceneInfo, persist: (message: string) 
     label.textContent = title
     const field = document.createElement("input")
     field.type = "range"
-    field.min = key === "exposure" ? "0.25" : "0"
-    field.max = material ? "1" : "2"
-    field.step = "0.01"
+    field.min = min ?? "0"
+    field.max = max ?? (multiplier ? "2" : "1")
+    field.step = step ?? "0.01"
     const number = field.cloneNode() as HTMLInputElement
     number.type = "number"
-    number.setAttribute("aria-label", title + " value")
-    number.title = title + (material ? "" : " multiplier") + " (" + field.min + "–" + field.max + ")"
+    const name = group === "floor-material" ? "Ground " + title.toLowerCase() : title
+    number.setAttribute("aria-label", name + " value")
+    number.title = name + (multiplier ? " multiplier" : "") + " (" + field.min + "–" + field.max + ")"
     field.id = key
     row.append(label, field, number)
     $(group).append(row)
@@ -128,14 +131,12 @@ function appearance(studio: Studio, info: SceneInfo, persist: (message: string) 
     terrain.value = look.terrainColor ?? "#" + (info.terrain ? colors.floor : colors.center).toString(16).padStart(6, "0")
     button("terrain-reset").disabled = !look.terrainColor
     input("grid").checked = look.grid
+    gridStyle.value = look.gridStyle
     $("grid-range").hidden = !look.grid
-    radius.value = String(look.gridRadius)
-    $("radius-value").textContent = radius.value + " m"
   }
   input("shadows").onchange = () => { look.shadows = input("shadows").checked; save() }
   input("grid").onchange = () => { look.grid = input("grid").checked; display(); save() }
-  radius.oninput = () => { look.gridRadius = radius.valueAsNumber; $("radius-value").textContent = radius.value + " m" }
-  radius.onchange = save
+  gridStyle.onchange = () => { look.gridStyle = gridStyle.value as typeof look.gridStyle; applyAppearance(); save() }
   tone.onchange = () => { look.tone = tone.value as typeof look.tone; applyAppearance(); save() }
   terrain.oninput = () => { look.terrainColor = terrain.value; button("terrain-reset").disabled = false; applyAppearance() }
   terrain.onchange = save

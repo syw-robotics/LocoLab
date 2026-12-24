@@ -19,6 +19,7 @@ For remote access, keep the default loopback binding and forward the printed por
 | --- | --- |
 | Play / pause · Reset | **Space** · **R** |
 | Select robot or show all | Top-right environment menu |
+| Follow robot / Fixed world | Top-right environment menu → Camera |
 | Orbit · Pan · Zoom | Drag · Right-drag · Scroll |
 | Move · Move down / up · Recenter | **WASD** · **Q/E** · **F** |
 | Camera · Debug layers | **C** · **L** |
@@ -30,8 +31,12 @@ For remote access, keep the default loopback binding and forward the printed por
 Open **Scene** to adjust the theme, exposure, tone mapping, lights, material, shadows and grid.
 Drag a slider or type a value and press **Enter**. **Defaults** resets Scene settings.
 
+Under **Ground**, lower **Roughness** for soft highlights or set it to 1 for a matte floor.
+**Ground grid** sets cell size and radius in meters. Choose **Squares** or **Corner crosses**.
+The grid starts on for flat planes and off for terrain meshes.
+
 **Scene** and **Layers** auto-save per task in `~/.cache/locolab/studio/<task>.json`.
-This includes layer visibility, color, opacity and sensor options.
+**Clear** resets the active cache or project settings for this task and keeps camera paths.
 Click **Save to project** to copy the settings to `.locolab/studio/<task>.json`
 in the play directory. Studio uses that file on subsequent launches.
 Use `--studio-project DIR` to select a different project root.
@@ -40,6 +45,7 @@ Use `--studio-project DIR` to select a different project root.
 
 Open **Camera → Camera path & keyframes**. Press **K** to add a keyframe or use
 **Record path → Stop & use** to replace the path. Drag keys to retime them.
+Copy selected keys with **Ctrl/⌘ C**, move the playhead and press **Ctrl/⌘ V** to paste.
 The browser saves paths per task and viewer address.
 
 ### Debug layers and replay
@@ -62,7 +68,14 @@ Omit `--studio-all` for environment 0 only. Use `--studio-layers all` or comma-s
 to record debug draws. Omit the flag to skip debug sampling.
 In `camera.json`, use `"all": false, "env": 2` to isolate one robot or `"all": true` to show all and follow `env`.
 Adjust visibility, opacity, colors and sensor options under `scene.layers`.
-See the [Studio skill](../../../../../.skills/locolab-studio/SKILL.md) for examples and framing guidance.
+For a glossy floor with crosses every 0.5 m, include these camera settings:
+
+```json
+{"scene": {"terrainColor": "#48525d", "floorRoughness": 0.25,
+           "grid": true, "gridStyle": "cross", "gridSize": 0.5, "gridRadius": 10}}
+```
+
+See the [Studio skill](../../../../../.agents/skills/locolab-studio/SKILL.md) for examples and framing guidance.
 
 Rendering needs Playwright, Chromium and FFmpeg with libx264. In a separate render environment,
 install `playwright` and run `python -m playwright install chromium`. From the repository root:

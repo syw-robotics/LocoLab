@@ -1,7 +1,30 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import * as T from "three"
-import {layerColor, parts, styleDebugMaterial} from "./scene"
+import {applyGroundMaterial, layerColor, parts, sceneDefaults, styleDebugMaterial} from "./scene"
+
+test("a single ground slider step preserves the seamless backdrop", () => {
+  const floor = new T.MeshPhysicalMaterial()
+  const defaults = sceneDefaults(1, false)
+  applyGroundMaterial(floor, defaults, defaults, false)
+  assert.equal(floor.opacity, 0)
+  applyGroundMaterial(floor, {...defaults, floorRoughness: .91}, defaults, false)
+  assert.ok(floor.opacity > 0 && floor.opacity < .02)
+  applyGroundMaterial(floor, {...defaults, terrainColor: "#48525d"}, defaults, false)
+  assert.equal(floor.opacity, 1)
+})
+
+test("terrain roughness ranges from soft highlights to matte", () => {
+  const floor = new T.MeshPhysicalMaterial()
+  const defaults = sceneDefaults(1, true)
+  applyGroundMaterial(floor, {...defaults, floorRoughness: 0}, defaults, true)
+  assert.ok(floor.roughness >= .4 && floor.roughness < defaults.floorRoughness)
+  assert.equal(floor.specularIntensity, 1)
+  applyGroundMaterial(floor, {...defaults, floorRoughness: 1}, defaults, true)
+  assert.equal(floor.opacity, 1)
+  assert.equal(floor.specularIntensity, 0)
+  assert.equal(floor.metalness, 0)
+})
 
 test("goal and current velocity overrides follow both halves of each arrow", () => {
   const layer = {name: "command/base", kind: "velocity" as const, ghost: false, sensor: null}

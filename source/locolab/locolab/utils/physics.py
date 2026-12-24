@@ -13,6 +13,7 @@ from isaaclab_newton.physics import (
     NewtonCfg,
     NewtonCollisionPipelineCfg,
     NewtonShapeCfg,
+    NewtonSolverCfg,
     SteelSolverCfg,
 )
 from isaaclab_ov.physics import OvPhysxCfg
@@ -70,6 +71,21 @@ class LocomotionPhysicsCfg(PresetCfg):
     default = newton_mjwarp
 
 
+@configclass
+class NablaSolverCfg(NewtonSolverCfg):
+    """Precompiled flat-ground model with Nabla's native contact detection."""
+
+    class_type: type | str = "locolab.utils.nabla:NablaSolver"
+    robot: str = "g1"
+    iterations: int = 100
+    foot_solref: tuple[float, float] = (0.02, 1.0)
+
+
+@configclass
+class FlatPhysicsCfg(LocomotionPhysicsCfg):
+    newton_nabla: NewtonCfg = NewtonCfg(solver_cfg=NablaSolverCfg())
+
+
 class MJWarpOverrides(TypedDict, total=False):
     num_substeps: int
     collision_decimation: int
@@ -96,11 +112,15 @@ class PhysxOverrides(TypedDict, total=False):
 def set_locomotion_physics(
     sim,
     *,
+    nabla_robot: str | None = None,
+    nabla_foot_solref: tuple[float, float] = (0.02, 1.0),
     mjwarp: MJWarpOverrides | None = None,
     steel: SteelOverrides | None = None,
     physx: PhysxOverrides | None = None,
 ) -> None:
     """Install the locomotion physics preset with optional per-backend overrides.
+
+    Flat tasks opt into Nabla by naming the compiled robot.
 
     For MJWarp, ``nconmax=None`` selects automatic contact capacity. With Newton
     collision detection, ``speculative_contact_gap_max`` caps the velocity-based
@@ -110,7 +130,12 @@ def set_locomotion_physics(
     to each PhysX preset. Call this from ``__post_init__`` to keep
     the presets selectable via ``--physics``.
     """
-    physics = LocomotionPhysicsCfg()
+    if nabla_robot is None:
+        physics = LocomotionPhysicsCfg()
+    else:
+        physics = FlatPhysicsCfg()
+        physics.newton_nabla.solver_cfg.robot = nabla_robot
+        physics.newton_nabla.solver_cfg.foot_solref = nabla_foot_solref
     if physx:
         # Explicit backend names and --physics physx must receive the same budget.
         for backend in (physics.ovphysx, physics.physx):

@@ -8,6 +8,19 @@ from locolab.utils.mdp2.backend import add_mdp_backend_arg
 from locolab.utils.startup import add_motion_file_arg
 
 
+def parse_task_args(parser: argparse.ArgumentParser):
+    """Explain unsupported Nabla selections before Hydra reports an unknown preset."""
+    from isaaclab_tasks.utils.hydra import setup_preset_cli
+
+    args, overrides = setup_preset_cli(parser)
+    if args.task and {"physics=newton_nabla", "env.sim.physics=newton_nabla"}.intersection(overrides):
+        if {"Rough", "Go2W"}.intersection(args.task.split("-")):
+            raise ValueError(
+                f"{args.task}: newton_nabla does not support rough terrain or Go2W. Use --physics newton_mjwarp."
+            )
+    return args, overrides
+
+
 def _add_task_args(parser: argparse.ArgumentParser, agent_default: str, action: str) -> None:
     # Upstream preset help resolves --task before parsing the rest of the arguments.
     import locolab.tasks  # noqa: F401

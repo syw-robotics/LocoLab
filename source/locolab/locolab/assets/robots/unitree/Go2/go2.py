@@ -11,8 +11,6 @@
 Reference: https://github.com/unitreerobotics/unitree_rl_lab
 """
 
-import os
-
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 
@@ -20,8 +18,7 @@ from locolab.assets.robots.common import LocoLabArticulationCfg, assetx_export_u
 from locolab.assets.robots.store import robot_directory
 from locolab.utils.symmetry import complete_symmetry_mapping
 
-_GO2_DIR = robot_directory("go2")
-_GO2_SOURCE_URDF = os.path.join(_GO2_DIR, "urdf", "go2_description.urdf")
+_URDF_DIR = robot_directory("go2") / "urdf"
 
 # fmt: off
 GO2_JOINT_SDK_NAMES = [
@@ -57,15 +54,20 @@ GO2_SPATIAL_SYMMETRY_MAPPING = complete_symmetry_mapping(
     }
 )
 
-UNITREE_GO2_CFG = LocoLabArticulationCfg(
-    deployment_robot="go2",
-    spawn=assetx_export_usd_cfg(
-        asset_path=_GO2_SOURCE_URDF,
+
+def _go2_spawn(filename: str):
+    return assetx_export_usd_cfg(
+        asset_path=str(_URDF_DIR / filename),
         foot_expression="/.*_foot/collisions.*",
         merge_fixed_joints=True,
         keep_fixed_pattern=r".*_foot_joint$",
         honor_dont_collapse=False,  # we kept fixed joint pattern explicitly already
-    ),
+    )
+
+
+UNITREE_GO2_CFG = LocoLabArticulationCfg(
+    deployment_robot="go2",
+    spawn=_go2_spawn("go2_description.urdf"),
     init_state=ArticulationCfg.InitialStateCfg(
         pos=(0.0, 0.0, 0.4),
         joint_pos={
@@ -90,4 +92,5 @@ UNITREE_GO2_CFG = LocoLabArticulationCfg(
     spatial_symmetry_mapping=GO2_SPATIAL_SYMMETRY_MAPPING,
     joint_sdk_names=GO2_JOINT_SDK_NAMES,
 )
-"""Configuration for the Unitree GO2 quadrupedal robot."""
+
+UNITREE_GO2_IIT_INERTIA_CFG = UNITREE_GO2_CFG.replace(spawn=_go2_spawn("go2_description_iit_inertia.urdf"))

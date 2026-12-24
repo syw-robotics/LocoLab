@@ -53,6 +53,25 @@ def make_mdp_env(task: str, env_cfg, backend: str):
     """Construct the selected environment after simulation launch."""
     import gymnasium as gym
 
+    from locolab.utils.physics import NablaSolverCfg
+
+    if hasattr(env_cfg, "sim") and isinstance(getattr(env_cfg.sim.physics, "solver_cfg", None), NablaSolverCfg):
+        from locolab.utils.terrains.locolab_terrains import HfFlatRoughTerrainCfg
+
+        # Only the standard Flat tasks' noisy ground may be replaced by the compiled plane.
+        terrain = env_cfg.scene.terrain
+        if terrain.terrain_type != "plane":
+            generator = terrain.terrain_generator
+            if (
+                terrain.terrain_type != "generator"
+                or generator is None
+                or set(generator.sub_terrains) != {"flat_rough"}
+                or not isinstance(generator.sub_terrains["flat_rough"], HfFlatRoughTerrainCfg)
+            ):
+                raise ValueError(f"newton_nabla does not support rough terrain for {task}. Use newton_mjwarp.")
+            print("[Nabla] Using a plane in place of the generated flat terrain.", flush=True)
+            terrain.terrain_type = "plane"
+            terrain.terrain_generator = None
     if getattr(env_cfg, "patr", False):
         env_cfg = copy.deepcopy(env_cfg)
         env_cfg.enable_patr()

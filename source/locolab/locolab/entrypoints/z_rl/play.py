@@ -21,7 +21,7 @@ def main(*, add_arguments=None, configure=None, wrap_env=None, export_onnx=None)
     """
     import argparse
 
-    from locolab.entrypoints.common.cli import add_play_args
+    from locolab.entrypoints.common.cli import add_play_args, parse_task_args
     from locolab.entrypoints.common.playback import resolve_play_config
     from locolab.utils.remote_checkpoint import download_remote_checkpoint
     from locolab.utils.startup import (
@@ -48,13 +48,11 @@ def main(*, add_arguments=None, configure=None, wrap_env=None, export_onnx=None)
     cli_args.add_z_rl_args(parser)
     # append simulation launcher cli args
     add_launcher_args(parser)
-    # parse the arguments
-    from isaaclab_tasks.utils.hydra import setup_preset_cli
 
     if add_arguments is not None:
         add_arguments(parser)
 
-    args_cli, hydra_args = setup_preset_cli(parser)
+    args_cli, hydra_args = parse_task_args(parser)
     common.set_hydra_args(hydra_args)
 
     import os

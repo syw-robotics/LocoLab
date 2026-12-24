@@ -124,6 +124,7 @@ class Go2FlatEnvCfg(ManagerBasedRLEnvCfg):
         # physics settings
         set_locomotion_physics(
             self.sim,
+            nabla_robot="go2",
             mjwarp=dict(cone="elliptic", impratio=5.0, njmax=128, nconmax=24),
             steel=dict(margin=0.002, articulation_constraint_max=128, update_mass_matrix_interval=2),
             physx=dict(rigid_patch_count=2**16),

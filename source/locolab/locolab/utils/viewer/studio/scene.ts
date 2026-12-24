@@ -11,7 +11,7 @@ export interface SceneInfo {
   links: number
   extent: number
   task: string
-  appearance: Partial<typeof defaults>
+  appearance: Partial<ReturnType<typeof sceneDefaults>>
   project: boolean
   layerSettings: Record<string, {opacity?: number, color?: string | null, colors?: Record<string, string>}>
   step: number
@@ -45,7 +45,7 @@ export const themes = {
   Pearl: {center: 0xfdfdfe, edge: 0xeeeef2, top: null, floor: 0xacaeb3, line: 0x858994,
           shade: 0.17, light: 0.45, key: 0xfffcf7, rim: 0xe4efff},
   Onyx:  {center: 0x111316, edge: 0x000000, top: 0x010102, floor: 0x0d0e10, line: 0x737b87,
-          shade: 0.72, light: 0.32, key: 0xf7f9ff, rim: 0xd8e7ff},
+          shade: 0.72, light: 0.32, key: 0xf9f9f9, rim: 0xe6e6e6},
   Sky:   {center: 0xdeeaf2, edge: 0xa7bece, top: 0x98b5cd, floor: 0x80909b, line: 0x90a4b2,
           shade: 0.19, light: 0.42, key: 0xf9fcff, rim: 0xd7e9fa},
   Sand:  {center: 0xf8f2e9, edge: 0xcebdab, top: 0xdfd0bf, floor: 0xa59a8e, line: 0xb99f86,
@@ -53,10 +53,14 @@ export const themes = {
 }
 export type Theme = keyof typeof themes
 const tones = {Neutral: T.NeutralToneMapping, ACES: T.ACESFilmicToneMapping, Linear: T.LinearToneMapping}
-export const defaults = {
-  theme: "Pearl" as Theme, tone: "Neutral" as keyof typeof tones,
-  exposure: 1, key: 1, fill: 1, rim: 1, environment: 1, roughness: 0.54, metalness: 0.02,
-  shadows: true, grid: true, gridRadius: 10, terrainColor: undefined as string | undefined,
+export function sceneDefaults(extent: number, terrain: boolean) {
+  return {
+    theme: "Pearl" as Theme, tone: "Neutral" as keyof typeof tones,
+    exposure: 1, key: 1, fill: 1, rim: 1, environment: 1, roughness: 0.54, metalness: 0.02,
+    floorRoughness: 0.92,
+    shadows: true, terrainColor: undefined as string | undefined,
+    grid: !terrain, gridRadius: 10, gridSize: extent > 1.1 ? 1 : 0.5, gridStyle: "square" as "square" | "cross",
+  }
 }
 export type Style = {color?: string, colors?: Record<string, string>, opacity: number, visible: boolean}
 
@@ -92,6 +96,10 @@ function pose(data: Float32Array, i: number, prev?: Float32Array, t = 1) {
 
 function setupLight(scene: T.Scene, renderer: T.WebGLRenderer) {
   const room = new RoomEnvironment()
+  // Keep the bright left panels away from cubemap seams, then undo the tilt for lighting.
+  room.rotation.z = 0.24
+  room.position.applyEuler(room.rotation)
+  scene.environmentRotation.z = -room.rotation.z
   const pmrem = new T.PMREMGenerator(renderer)
   scene.environment = pmrem.fromScene(room).texture
   room.dispose()
@@ -135,39 +143,81 @@ function backdrop(scene: T.Scene) {
   return material.uniforms
 }
 
-function floor(scene: T.Scene, size: number, count: number) {
-  const plane = new T.PlaneGeometry(220, 220)
-  const surface = new T.Mesh(plane, new T.MeshBasicMaterial({toneMapped: false}))
-  surface.rotation.x = -Math.PI / 2
-  const shade = new T.Mesh(plane, new T.ShadowMaterial({depthWrite: false}))
-  shade.rotation.x = -Math.PI / 2
-  shade.receiveShadow = true
-  const material = new T.ShaderMaterial({
-    transparent: true, depthWrite: false,
+function gridMaterial(root: T.Vector3) {
+  return new T.ShaderMaterial({
+    transparent: true, depthWrite: false, side: T.DoubleSide, forceSinglePass: true,
+    polygonOffset: true, polygonOffsetFactor: -0.25, polygonOffsetUnits: -1,
     uniforms: {
-      ink: {value: new T.Color()}, root: {value: new T.Vector3()},
-      size: {value: size}, radius: {value: defaults.gridRadius / size},
+      ink: {value: new T.Color()}, root: {value: root},
+      size: {value: 1}, radius: {value: 10}, crosses: {value: false},
     },
     vertexShader: `varying vec2 world;
       void main() {
         vec4 pos = modelMatrix * vec4(position, 1.);
         world = pos.xz;
-        gl_Position = projectionMatrix * viewMatrix * pos;
+        gl_Position = projectionMatrix * (modelViewMatrix * vec4(position, 1.));
       }`,
     fragmentShader: `varying vec2 world;
       uniform vec3 ink, root;
       uniform float size, radius;
+      uniform bool crosses;
       void main() {
         vec2 uv = world / size;
-        vec2 d = abs(fract(uv + .5) - .5) / max(fwidth(uv), vec2(.0001));
-        float range = distance(world, root.xz) / size;
+        vec2 edge = abs(fract(uv + .5) - .5);
+        vec2 d = edge / max(fwidth(uv), vec2(.0001));
         float line = 1. - smoothstep(.15, 1.12, min(d.x, d.y));
-        float fade = smoothstep(max(.25, radius - 5.25), radius, range);
+        if (crosses) line *= 1. - smoothstep(.10, .13, max(edge.x, edge.y));
+        float fade = smoothstep(max(0., radius - 5.25 * size), radius, distance(world, root.xz));
         gl_FragColor = vec4(ink, .27 * line * (1. - fade));
         #include <colorspace_fragment>
       }`,
   })
-  const grid = new T.Mesh(plane, material)
+}
+
+function groundMaterial(terrain: boolean) {
+  const material = new T.MeshPhysicalMaterial({
+    flatShading: terrain, side: terrain ? T.DoubleSide : T.FrontSide,
+    // The flat floor shares its depth with the contact shadows and grid.
+    transparent: !terrain, depthWrite: terrain,
+  })
+  // Roll off ground highlights before tone mapping. Scale RGB together to preserve the tint.
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
+      outgoingLight = totalDiffuse + totalSpecular / (1. + 5. * max3(totalSpecular));
+      #ifdef TONE_MAPPING
+        float peak = max3(outgoingLight) * toneMappingExposure;
+        if (peak > .6) {
+          float excess = peak - .6;
+          outgoingLight *= (.6 + .35 * excess / (.35 + excess)) / peak;
+        }
+      #endif
+      #include <opaque_fragment>
+    `)
+  }
+  return material
+}
+
+export function applyGroundMaterial(material: T.MeshPhysicalMaterial, look: ReturnType<typeof sceneDefaults>,
+                                    defaults: ReturnType<typeof sceneDefaults>, terrain: boolean) {
+  const colors = themes[look.theme]
+  material.color.set(look.terrainColor ?? (terrain ? colors.floor : colors.center))
+  // Keep the room's bright rectangular light panels out of the glossy end of the range.
+  material.roughness = T.MathUtils.lerp(.45, 1, look.floorRoughness)
+  material.specularIntensity = 1 - look.floorRoughness
+  // Fade in gloss over the seamless backdrop on uncolored planes.
+  material.opacity = terrain || look.terrainColor ? 1 : Math.max(0, defaults.floorRoughness - look.floorRoughness)
+}
+
+function floor(scene: T.Scene, size: number, count: number, material: T.MeshPhysicalMaterial, lines: T.ShaderMaterial) {
+  // Smaller triangles keep world-space grid coordinates stable as the camera moves.
+  const plane = new T.PlaneGeometry(220, 220, 16, 16)
+  const surface = new T.Mesh(plane, material)
+  surface.renderOrder = -1
+  surface.rotation.x = -Math.PI / 2
+  const shade = new T.Mesh(plane, new T.ShadowMaterial({depthWrite: false}))
+  shade.rotation.x = -Math.PI / 2
+  shade.receiveShadow = true
+  const grid = new T.Mesh(plane, lines)
   grid.rotation.x = -Math.PI / 2
   grid.renderOrder = 1
   // Draw a small contact patch per robot in one pass, independent of the grid.
@@ -349,17 +399,19 @@ export async function createScene(info: SceneInfo) {
   const [robot, terrain] = await Promise.all([
     loader.loadAsync(info.robot), info.terrain ? loader.loadAsync(info.terrain) : null,
   ])
-  const gridSize = info.extent > 1.1 ? 1 : 0.5
-  const ground = terrain ? null : floor(scene, gridSize, info.count)
-  const rock = new T.MeshStandardMaterial({flatShading: true, roughness: 0.92, side: T.DoubleSide})
+  const defaults = sceneDefaults(info.extent, !!terrain)
+  const gridOrigin = new T.Vector3()
+  const lines = gridMaterial(gridOrigin)
+  const rock = groundMaterial(!!terrain)
+  const ground = terrain ? null : floor(scene, defaults.gridSize, info.count, rock, lines)
   if (terrain) {
-    terrain.scene.traverse(obj => {
-      if (obj instanceof T.Mesh) {
-        if (!obj.geometry.attributes.normal) obj.geometry.computeVertexNormals()
-        obj.receiveShadow = true
-        obj.material = rock
-      }
-    })
+    for (const obj of terrain.scene.getObjectsByProperty("isMesh", true)) {
+      if (!(obj instanceof T.Mesh)) continue
+      if (!obj.geometry.attributes.normal) obj.geometry.computeVertexNormals()
+      obj.receiveShadow = true
+      obj.material = rock
+      obj.add(new T.Mesh(obj.geometry, lines))
+    }
     world.add(terrain.scene)
     scene.fog = new T.Fog(0xffffff, 7, 46)
   }
@@ -406,12 +458,15 @@ export async function createScene(info: SceneInfo) {
     fill.intensity = 1.05 * look.fill
     rim.intensity = (name === "Onyx" ? 1.6 : 1.1) * look.rim
     scene.environmentIntensity = colors.light * look.environment
-    rock.color.set(look.terrainColor ?? colors.floor)
+    applyGroundMaterial(rock, look, defaults, !!terrain)
+    lines.visible = look.grid
+    lines.uniforms.ink.value.set(colors.line)
+    lines.uniforms.size.value = look.gridSize
+    lines.uniforms.radius.value = look.gridRadius
+    lines.uniforms.crosses.value = look.gridStyle === "cross"
     scene.fog?.color.set(colors.center)
     if (ground) {
-      ground.surface.visible = !!look.terrainColor
-      ground.surface.material.color.copy(rock.color)
-      ground.grid.material.uniforms.ink.value.set(colors.line)
+      ground.surface.visible = rock.opacity > 0
       ground.shade.material.opacity = colors.shade
       ground.contacts.material.uniforms.opacity.value = colors.shade
     }
@@ -562,7 +617,7 @@ export async function createScene(info: SceneInfo) {
       if (prev && blend < 1) p.lerp(nextP.fromArray(prev.data, offset), 1 - blend)
       bounds.expandByPoint(p.set(p.x, p.z, -p.y))
       ground?.contacts.setMatrixAt(i, m.makeTranslation(p))
-      if (ground && i === gridEnv) ground.grid.position.set(p.x, 0, p.z)
+      if (i === gridEnv) gridOrigin.set(p.x, 0, p.z)
     }
     if (ground) {
       ground.contacts.count = count
@@ -574,7 +629,9 @@ export async function createScene(info: SceneInfo) {
     const radius = Math.max(2.6, bounds.getSize(p).length() / 2 + size)
     const {shadow, target} = lights
     bounds.getCenter(target.position)
-    if (ground && gridEnv == null) ground.grid.position.set(target.position.x, 0, target.position.z)
+    if (gridEnv == null) gridOrigin.set(target.position.x, 0, target.position.z)
+    // Only the fade center needs to move until the grid approaches the plane edge.
+    if (ground && ground.grid.position.distanceTo(gridOrigin) > 50) ground.grid.position.copy(gridOrigin)
     lights.position.copy(target.position).addScaledVector(keyDirection, radius + 5)
     if (!initialized || shadow.camera.right !== radius) {
       Object.assign(shadow.camera, {left: -radius, right: radius, top: radius, bottom: -radius, far: 2 * radius + 10})
@@ -615,10 +672,6 @@ export async function createScene(info: SceneInfo) {
       ground.shade.position.set(lights.target.position.x, 0, lights.target.position.z)
       if (ground.surface.visible) ground.surface.position.copy(ground.shade.position)
       ground.shade.visible = ground.contacts.visible = look.shadows
-      ground.grid.visible = look.grid
-      const u = ground.grid.material.uniforms
-      u.root.value.copy(ground.grid.position)
-      u.radius.value = look.gridRadius / gridSize
     }
   }
   function render(dt: number, directed: boolean) {
@@ -630,6 +683,6 @@ export async function createScene(info: SceneInfo) {
     }
     renderer.render(scene, camera)
   }
-  return {camera, controls, canvas, view, anchor, styles, home, wide, look, applyAppearance, update, render, videoSize}
+  return {camera, controls, canvas, view, anchor, styles, home, wide, defaults, look, applyAppearance, update, render, videoSize}
 }
 export type Studio = Awaited<ReturnType<typeof createScene>>
