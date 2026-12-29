@@ -5,7 +5,6 @@
 """Select the environment runtime without changing task registrations."""
 
 import argparse
-import copy
 
 
 class UnsupportedNativeTerm(ValueError):
@@ -24,8 +23,8 @@ def add_mdp_backend_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def is_native_mdp2(env_cfg) -> bool:
-    """Avoid importing the experimental runtime for ordinary manager tasks."""
+def is_mdp2_cfg(env_cfg) -> bool:
+    """Check how the task was authored. Manager configs can also run natively after conversion."""
     if not hasattr(env_cfg, "task"):
         return False
     from isaaclab_experimental.envs import MDP2RLEnvCfg
@@ -36,7 +35,7 @@ def is_native_mdp2(env_cfg) -> bool:
 def apply_mdp_backend(env_cfg, backend: str):
     """Validate the selected runtime after resolving physics presets."""
     if backend == "torch":
-        if is_native_mdp2(env_cfg):
+        if is_mdp2_cfg(env_cfg):
             raise ValueError("This native MDP2 task requires --mdp_backend mdp2.")
         return env_cfg
     if backend != "mdp2":
@@ -51,39 +50,34 @@ def apply_mdp_backend(env_cfg, backend: str):
 
 def make_mdp_env(task: str, env_cfg, backend: str):
     """Construct the selected environment after simulation launch."""
-    import gymnasium as gym
-
-    from locolab.utils.physics import NablaSolverCfg
+    from ..physics import NablaSolverCfg
 
     if hasattr(env_cfg, "sim") and isinstance(getattr(env_cfg.sim.physics, "solver_cfg", None), NablaSolverCfg):
-        from locolab.utils.terrains.locolab_terrains import HfFlatRoughTerrainCfg
+        from ..physics.nabla import prepare_terrain
 
-        # Only the standard Flat tasks' noisy ground may be replaced by the compiled plane.
-        terrain = env_cfg.scene.terrain
-        if terrain.terrain_type != "plane":
-            generator = terrain.terrain_generator
-            if (
-                terrain.terrain_type != "generator"
-                or generator is None
-                or set(generator.sub_terrains) != {"flat_rough"}
-                or not isinstance(generator.sub_terrains["flat_rough"], HfFlatRoughTerrainCfg)
-            ):
-                raise ValueError(f"newton_nabla does not support rough terrain for {task}. Use newton_mjwarp.")
-            print("[Nabla] Using a plane in place of the generated flat terrain.", flush=True)
-            terrain.terrain_type = "plane"
-            terrain.terrain_generator = None
-    if getattr(env_cfg, "patr", False):
-        env_cfg = copy.deepcopy(env_cfg)
-        env_cfg.enable_patr()
+        prepare_terrain(task, env_cfg)
+
     if backend == "torch":
-        env = gym.make(task, cfg=env_cfg)
-        if getattr(env.unwrapped.scene.terrain, "ground_mesh", None) is not None:
-            from .envs.height_scanner import bind_ground_scanners
+        return _make_torch_env(task, env_cfg)
+    if backend == "mdp2":
+        return _make_mdp2_env(task, env_cfg)
+    raise ValueError(f"Unknown MDP backend: {backend!r}")
 
-            bind_ground_scanners(env.unwrapped.scene)
-        return env
-    if backend != "mdp2":
-        raise ValueError(f"Unknown MDP backend: {backend!r}")
+
+def _make_torch_env(task, env_cfg):
+    import gymnasium as gym
+
+    env = gym.make(task, cfg=env_cfg)
+    if getattr(env.unwrapped.scene.terrain, "ground_mesh", None) is not None:
+        from .sensors.height_scanner import bind_ground_scanners
+
+        bind_ground_scanners(env.unwrapped.scene)
+    return env
+
+
+def _make_mdp2_env(task, env_cfg):
+    """Only standard manager tasks need conversion. Registered MDP2 environments own their lifecycle."""
+    import gymnasium as gym
     from gymnasium.envs.registration import load_env_creator
     from isaaclab_experimental.envs import MDP2RLEnv, MDP2SplitEnv
 
@@ -93,17 +87,9 @@ def make_mdp_env(task: str, env_cfg, backend: str):
     entry_point = spec.kwargs.get("mdp2_env_entry_point", spec.entry_point)
     creator = load_env_creator(entry_point) if isinstance(entry_point, str) else entry_point
     if creator is MDP2SplitEnv:
-        worlds = env_cfg.task.worlds
-        if worlds is not None and not isinstance(worlds, dict):
-            raise ValueError('Use a quoted mapping such as \'env.task.worlds={"walk":6,"stand":2}\'.')
-        if env_cfg.scene.num_envs < len(env_cfg.task.subtasks) or (worlds and min(worlds.values()) < 1):
-            raise ValueError("Every MDP2 split group needs at least one environment.")
-        if env_cfg.sim.visualizer_cfgs or env_cfg.video_recorders:
-            raise ValueError("MDP2SplitEnv training is headless. Use play.py for visualization or video.")
-        if getattr(env_cfg, "group_decimation", None):
-            from .envs.split_cfg import create_split_env
+        from .envs.split_cfg import create_split_env
 
-            creator = create_split_env
+        creator = create_split_env
     elif getattr(env_cfg, "group_decimation", None):
         raise ValueError("Single-scene playback uses one control frequency. Set env.decimation instead.")
     elif creator is ManagerBasedRLEnv:
@@ -123,29 +109,47 @@ def make_mdp_env(task: str, env_cfg, backend: str):
     return env
 
 
+# Keep solver tuning scoped to the velocity tasks it was measured on.
+_VELOCITY_TASKS = (
+    "Velocity-Flat-AS2",
+    "Velocity-Flat-B2",
+    "Velocity-Flat-G1",
+    "Velocity-Flat-Go2",
+    "Velocity-Rough-Go2",
+    "Velocity-Flat-Go2W",
+    "Velocity-Rough-Go2W",
+)
+
+
+def prepare_manager_physics(task, cfg):
+    """Size scene buffers now and return the optimization to apply only after native conversion."""
+    from isaaclab_newton.physics import MJWarpSolverCfg, SteelSolverCfg
+
+    if task not in _VELOCITY_TASKS:
+        return None
+    solver = cfg.sim.physics.solver_cfg
+    if isinstance(solver, SteelSolverCfg):
+        from ..physics.steel import optimize_steel, size_steel_contact_buffer
+
+        # Go2W on a plane already has a smaller Newton contact buffer.
+        if task != "Velocity-Flat-Go2W":
+            size_steel_contact_buffer(cfg)
+        return optimize_steel
+    if isinstance(solver, MJWarpSolverCfg):
+        from ..physics.mjwarp import optimize_mjwarp
+
+        return optimize_mjwarp
+    return None
+
+
 def _make_manager_env(task, env_cfg):
-    """Both LocoLab adapters inherit Isaac Lab's MDP2RLEnv."""
-    from isaaclab_newton.physics import SteelSolverCfg
+    """Fall back only for unsupported terms. Configuration and simulation errors must propagate."""
+    from .envs.native import NativeManagerMDP2Env
 
-    from .envs.native import NativeManagerTaskEnv
-    from .envs.steel import overlap_steel_contacts, size_steel_contact_buffer
-
-    velocity_steel = task in (
-        "Velocity-Flat-AS2",
-        "Velocity-Flat-B2",
-        "Velocity-Flat-G1",
-        "Velocity-Flat-Go2",
-        "Velocity-Rough-Go2",
-        "Velocity-Flat-Go2W",
-        "Velocity-Rough-Go2W",
-    ) and isinstance(env_cfg.sim.physics.solver_cfg, SteelSolverCfg)
-    # Go2W on a plane already has a smaller Newton contact buffer.
-    if velocity_steel and task != "Velocity-Flat-Go2W":
-        size_steel_contact_buffer(env_cfg)
-
+    optimize = prepare_manager_physics(task, env_cfg)
     prefix = f"[MDP2] {task} | Isaac Lab MDP2RLEnv"
     try:
-        env = NativeManagerTaskEnv(cfg=env_cfg)
+        env = NativeManagerMDP2Env(cfg=env_cfg)
     except UnsupportedNativeTerm as exc:
         print(
             f"{prefix} | fallback to LocoLab mdp2_compat\n"
@@ -154,16 +158,8 @@ def _make_manager_env(task, env_cfg):
             flush=True,
         )
     else:
-        if velocity_steel:
-            backend = env.sim.backend_manager.backend
-            overlap_steel_contacts(backend)
-            # Steel uses one thread per robot here. Spread small batches across more SMs before graph capture.
-            if (
-                getattr(backend.solver, "_serial_kernel_block_dim", None) == 256
-                and backend.device.is_cuda
-                and backend.model.articulation_count <= 32 * backend.device.sm_count
-            ):
-                backend.solver._serial_kernel_block_dim = 32
+        if optimize is not None:
+            optimize(env.sim.backend_manager.backend)
         print(
             f"{prefix} | native\n"
             "       LocoLab converted the manager config to mdp2.TaskCfg. Isaac Lab MDP2 runs the full control step.",
@@ -171,9 +167,9 @@ def _make_manager_env(task, env_cfg):
         )
         return env
 
-    from .envs.compat import ManagerTaskMDP2Env
+    from .envs.compat import CompatManagerMDP2Env
 
-    return ManagerTaskMDP2Env(cfg=env_cfg)
+    return CompatManagerMDP2Env(cfg=env_cfg)
 
 
 def wrap_z_rl_env(env, clip_actions):

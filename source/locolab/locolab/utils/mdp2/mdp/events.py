@@ -1,6 +1,7 @@
-"""Run supported manager events through MDP2 at the manager's original point in the step."""
+"""Convert events for the native task or let the event manager schedule individual MDP2 events."""
 
 import copy
+from dataclasses import replace
 
 import warp as wp
 from isaaclab_experimental import mdp2
@@ -11,7 +12,9 @@ from isaaclab.envs import mdp
 from isaaclab.utils.warp import ProxyArray
 
 from locolab.tasks.manager_based.locomotion.velocity.mdp import events
+from locolab.tasks.manager_based.locomotion.velocity.mdp2.events import randomize_encoder_bias
 
+from ..backend import UnsupportedNativeTerm
 from ..conversion import _ids
 from .randomization import model_event
 
@@ -29,12 +32,6 @@ def _push(
     world: int, root_com_vel_w: wp.array(dtype=wp.spatial_vector), limits: wp.array(dtype=_VelocityRange), rng: wp.int32
 ):
     _push_velocity(world, root_com_vel_w, limits[0], rng)
-
-
-@wp.func
-def _encoder_bias(world: int, bias: wp.array2d(dtype=float), limits: wp.vec2, rng: wp.int32):
-    for j in range(bias.shape[1]):
-        bias[world, j] = wp.randf(wp.rand_init(rng, j), limits[0], limits[1])
 
 
 @wp.func
@@ -88,8 +85,7 @@ def _event(env, cfg):
             },
         )
     if cfg.func is events.randomize_encoder_bias:
-        bias = wp.from_torch(env.scene[robot.name].encoder_bias)
-        return mdp2.Event(mdp2.Term(warp=_encoder_bias, random=True), params={"bias": bias, "limits": p["bias_range"]})
+        return randomize_encoder_bias(env, robot, p)
     if cfg.func in (mdp.reset_joints_by_scale, mdp.reset_joints_by_offset):
         mode = "scale" if cfg.func is mdp.reset_joints_by_scale else "offset"
         return mdp2.Event(
@@ -131,6 +127,45 @@ def _event(env, cfg):
     return model_event(env, cfg)
 
 
+def bind_native_events(env, task):
+    """Append events in manager order. The host schedules the global assistive force."""
+    manager = env.event_manager
+    assist = None
+    for mode, names in manager.active_terms.items():
+        for name in names:
+            if name in task.events:
+                raise ValueError(f"Event {name!r} conflicts with a native curriculum.")
+            cfg = manager.get_term_cfg(name)
+            if (
+                mode == "interval"
+                and type(cfg.func) is events.apply_assistive_force
+                and cfg.is_global_time
+                and cfg.interval_range_s[0] == cfg.interval_range_s[1]
+                and assist is None
+            ):
+                assist = cfg
+                continue
+            event = _event(env, cfg)
+            if (
+                event is None
+                or mode not in ("startup", "reset", "interval")
+                or cfg.is_global_time
+                or cfg.min_step_count_between_reset
+                or not cfg.resample_interval_on_reset
+            ):
+                if cfg.params.get("debug_vis"):
+                    raise UnsupportedNativeTerm(
+                        f"env.events.{name}.params.debug_vis=True requires manager visualization callbacks."
+                    )
+                raise UnsupportedNativeTerm(
+                    f"LocoLab cannot convert env.events.{name} (mode={mode}) to native MDP2."
+                )
+            task.events[name] = replace(
+                event, mode=mdp2.EventMode[mode.upper()], interval_range_s=cfg.interval_range_s
+            )
+    return assist
+
+
 class BoundEvent:
     """The event manager chooses the worlds; MDP2 applies and commits just that mask."""
 
@@ -164,7 +199,7 @@ class BoundEvent:
             env.scene_data.commit(mask.warp, self.mdp.final_reset_writes)
 
 
-def bind_events(env):
+def bind_compat_events(env):
     bound = []
     for names in env.event_manager.active_terms.values():
         for name in names:

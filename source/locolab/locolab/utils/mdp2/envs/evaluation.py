@@ -4,13 +4,13 @@ from types import SimpleNamespace
 
 import torch
 
-from ..backend import is_native_mdp2
+from ..backend import is_mdp2_cfg
 
 
 def as_scoring_env(env):
     """Expose live MDP2 termination flags to Isaac Lab's manager-based scorer."""
     task = env.unwrapped
-    if not (getattr(task, "native_task", False) or is_native_mdp2(task.cfg)):
+    if not (getattr(task, "native_execution", False) or is_mdp2_cfg(task.cfg)):
         return env
 
     groups = getattr(task, "groups", {"": task})

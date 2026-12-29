@@ -189,9 +189,9 @@ def _workflow_name(env_cfg: Any) -> str:
         return "manager-based"
     if isinstance(env_cfg, DirectMARLEnvCfg):
         return "direct (multi-agent)"
-    from locolab.utils.mdp2.backend import is_native_mdp2
+    from locolab.utils.mdp2.backend import is_mdp2_cfg
 
-    if is_native_mdp2(env_cfg):
+    if is_mdp2_cfg(env_cfg):
         return "MDP2"
     return "direct"
 

@@ -6,7 +6,7 @@ import newton
 import pytest
 import torch
 import warp as wp
-from locolab.utils.mdp2.envs.mesh_queries import _group_triangles, install_mesh_queries
+from locolab.utils.physics.mesh_queries import _group_triangles, install_mesh_queries
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises CUDA tile scans")
@@ -44,8 +44,9 @@ def test_group_triangles_in_place(foot):
         (0.0, None, None, 1, 512),
         (0.01, None, 512, 4, 512),
         (0.1, None, 2048, 2, 512),
-        (0.01, 0.05, 512, 1, 512),
+        (0.01, 0.05, 512, 4, 512),
         (0.01, None, None, 1, 1024),  # Grid cells share edges with the shapes below.
+        (0.01, 0.05, None, 1, 1024),
     ],
 )
 def test_mesh_query_dispatch(gap, speculative_gap, threads, factor, worlds):
@@ -81,15 +82,15 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor, worlds):
     optimized_clear = reducer.clear_active
     assert optimized is not original
     assert (optimized is None) == (worlds == 1024)
-    assert (optimized_clear != original_clear) == (speculative_gap is None)
+    assert optimized_clear != original_clear
     optimized_threads = narrow.total_num_threads
     assert optimized_threads == original_threads * factor
 
-    def collide(kernel):
+    def collide(kernel, dt=0.005):
         reducer.clear_active = original_clear if kernel is original else optimized_clear
         narrow._midphase_narrow_kernel = kernel
         narrow.total_num_threads = original_threads if kernel is original else optimized_threads
-        pipeline.collide(state, contacts, dt=0.005)
+        pipeline.collide(state, contacts, dt=dt)
         count = int(narrow.triangle_pairs_count.numpy()[0])
         pairs = sorted(map(tuple, narrow.triangle_pairs.numpy()[:count]))
         n = int(contacts.rigid_contact_count.numpy()[0])
@@ -128,7 +129,7 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor, worlds):
         assert bool(reference[0]) == bool(reference[1]) == bool(active)
         pairs, records = collide(optimized)
         assert records == reference[1]
-        if active <= boundary or speculative_gap is not None:
+        if active <= boundary:
             assert pairs == reference[0]
         else:
             assert set(pairs) < set(reference[0])
@@ -141,3 +142,16 @@ def test_mesh_query_dispatch(gap, speculative_gap, threads, factor, worlds):
             assert sum(shape == 9 for _, shape, _ in pairs) == 2
             assert sum(shape == 3 for _, shape, _ in pairs) == 2
             assert sum(shape == 7 for _, shape, _ in pairs) == (2 if gap == 0.1 else 1)
+
+    if speculative_gap:
+        # 30 mm of clearance exceeds the 20 mm base gap. Only the descending feet should be admitted.
+        poses[:, 2] = 0.18
+        velocity = wp.to_torch(state.body_qd)
+        velocity[::8, 2] = -9.0
+        velocity[4::8, 2] = 9.0
+        torch.cuda.synchronize()
+        for dt in (0.005, 0.0, 0.005):
+            reference = collide(original, dt)[1]
+            assert collide(optimized, dt)[1] == reference
+            feet = {int(s) for record in reference for s in record[:2] if s < len(poses) and s % 4 == 0}
+            assert feet == (set(range(0, len(poses), 8)) if dt else set())

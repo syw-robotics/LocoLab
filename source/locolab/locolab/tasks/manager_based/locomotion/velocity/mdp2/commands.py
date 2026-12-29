@@ -4,7 +4,10 @@ import torch
 import warp as wp
 from isaaclab_experimental import mdp2
 
-from locolab.tasks.manager_based.locomotion.velocity.mdp.commands.velocity_command import (
+from locolab.utils.mdp2.registry import _VELOCITY_COMMANDS
+
+from ..mdp.commands.flat_patch_velocity_command import FlatPatchVelocityCommand
+from ..mdp.commands.velocity_command import (
     UniformVelocityCommand,
     UniformVelocityCommandByTerrain,
 )
@@ -299,3 +302,14 @@ def velocity_command(term):
         },
         resampling_time_range=cfg.resampling_time_range,
     )
+
+
+_VELOCITY_COMMANDS.update(
+    (
+        UniformVelocityCommand,
+        UniformVelocityCommandByTerrain,
+        FlatPatchVelocityCommand,
+        WarpUniformVelocityCommand,
+        WarpTerrainVelocityCommand,
+    )
+)

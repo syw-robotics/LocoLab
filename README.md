@@ -122,6 +122,7 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 
     Same flags work with `scripts/rsl_rl/train.py`. Omit `--viz` for a headless run. Add `--info` or `--verbose` to see more terminal loggings, this is recommanded when developing.
 
+    See the [MDP2 backend guide](source/locolab/locolab/utils/mdp2/README.md) for the execution diagram, Native and Compat paths, and how to add a Warp term.
     See [Accelerate training](docs/accelerate_training.md) for the Steel and MDP2 setup, Z-RL PPO optimizations, and single-GPU benchmarks.
 
 - **Playing:**
@@ -148,7 +149,7 @@ uv sync --project <path-to-isaaclab> --active --inexact --locked --extra ovrtx
 
 <!-- ### NablaEngine for flat locomotion tasks -->
 <!--  -->
-<!-- Select `--physics newton_nabla` for Z-RL PPO training and playback. The [solver](source/locolab/locolab/utils/nabla.py) runs collision and forward dynamics in NablaEngine. Newton supplies the scene, controls, forward kinematics and contact sensors. MJWarp remains the default. -->
+<!-- Select `--physics newton_nabla` for Z-RL PPO training and playback. The [solver](source/locolab/locolab/utils/physics/nabla.py) runs collision and forward dynamics in NablaEngine. Newton supplies the scene, controls, forward kinematics and contact sensors. MJWarp remains the default. -->
 <!--  -->
 <!-- | Tasks | `--mdp_backend torch` | `--mdp_backend mdp2` | -->
 <!-- | --- | --- | --- | -->
@@ -272,10 +273,10 @@ Run `python scripts/z_rl/train.py --help` (or `play.py`) for every flag. The tab
 
 | Option | Purpose |
 |--------|---------|
-| `--task` | Registered Gym task id (required). |
+| `--task` | Registered Gym task id (required). Use [`NablaPO-Tracking-Flat-G1`](docs/nabla_po.md) for G1 tracking with simulator gradients. |
 | `--num_envs` | Number of parallel environments. |
 | `--device` | Simulation device, e.g. `cuda:0` or `cpu` (default `cuda:0` on Linux). |
-| `--physics` | Locomotion presets include `newton_mjwarp` (default), `newton_steel`, `ovphysx` (alias `physx`) and [`newton_nabla` for flat locomotion](#nablaengine-for-flat-locomotion-tasks). See [`physics.py`](source/locolab/locolab/utils/physics.py). |
+| `--physics` | Locomotion presets include `newton_mjwarp` (default), `newton_steel`, `ovphysx` (alias `physx`) and [`newton_nabla` for flat locomotion](#nablaengine-for-flat-locomotion-tasks). See [`physics/presets.py`](source/locolab/locolab/utils/physics/presets.py). |
 | `--mdp_backend torch` / `--mdp_backend mdp2` | Torch managers by default. MDP2 requires Newton and selects native execution or manager compatibility at startup. |
 | `--agent NAME` | Full registry key or a registered short name. For example, Z-RL expands `custom` to `z_rl_custom_cfg_entry_point`. |
 | `--run_timestamp` | Training run folder timestamp. Pass the same value to all distributed ranks. |
@@ -289,12 +290,10 @@ Run `python scripts/z_rl/train.py --help` (or `play.py`) for every flag. The tab
 | `--video_length` | Steps per clip. Use `--video_interval` to override the recording interval. Play stops once every recorder finishes its first clip. |
 
 
-Use the same task and agent for both runtimes. Omit `--mdp_backend` for Torch or add `--mdp_backend mdp2` for MDP2.
+### MDP2 backend
 
-- Registered native and split tasks use their MDP2 entry point directly. External tasks with a custom step or reset register `mdp2_env_entry_point`.
-- For manager tasks, both paths use Isaac Lab's `MDP2RLEnv`. In `native` mode LocoLab converts the manager config into an `mdp2.TaskCfg` and Isaac Lab MDP2 runs the full control step.
-- When a feature needs manager callbacks, LocoLab reports the setting that triggered `mdp2_compat`, such as `env.commands.base_velocity.debug_vis=True`. MDP2 still runs physics, rewards and terminations. Configuration errors and simulation failures propagate.
-- Startup prints the selected path by default. Add `--info` for the remaining Torch terms. See the [MDP2 code guide](source/locolab/locolab/utils/mdp2/README.md) for the upstream classes and LocoLab adapters.
+Use Torch (default) to develop manager tasks. Add `--mdp_backend mdp2` with Newton to train the same task and agent.
+Startup reports the selected path and any fallback reason. Add `--info` to inspect the CUDA graph capture plan and remaining Torch terms.
 
 ```bash
 python scripts/z_rl/train.py --task Velocity-Flat-Go2 --mdp_backend mdp2
@@ -348,25 +347,19 @@ python scripts/z_rl/play.py --task Velocity-Flat-Go2 --mdp_backend mdp2 --train_
 <!--  -->
 <!-- ### PATR terrain reassignment -->
 <!--  -->
-<!-- Set `env.patr=True` to let worlds that mastered their home terrain practice on terrain types with lower -->
+<!-- In Go2 Rough's `mdp_cfg/curriculumns_cfg.py`, set the `terrain_levels` term's `func` to -->
+<!-- `mdp.terrain_levels_patr` to let worlds that mastered their home terrain practice on terrain types with lower -->
 <!-- success rates. Each world keeps its home level while visiting another terrain. Scores use completed -->
 <!-- traversals and give equal weight to sampled tiles within each level. The default curriculum stays unchanged. -->
 <!--  -->
-<!-- ```bash -->
-<!-- python scripts/z_rl/train.py --task Velocity-Rough-Go2 --mdp_backend mdp2 env.patr=True -->
-<!-- python scripts/z_rl/train.py --task Velocity-Mixed-Go2-WalkTurnStand --mdp_backend mdp2 env.patr=True \ -->
-<!--     --num_envs 4096 'env.task.worlds={"walk":2048,"turn":1024,"stand":1024}' \ -->
-<!--     'env.group_decimation={"turn":8,"stand":16}' -->
-<!-- ``` -->
-<!--  -->
-<!-- Rough also accepts the existing `terrain_levels_patr` curriculum term directly. Its parameters control the -->
+<!-- The term's parameters control the -->
 <!-- success threshold, reassignment probability, promotion and demotion distances, decay and minimum sample count. -->
 <!-- With `UniformVelocityCommandByTerrainCfg`, command sampling and heading limits follow the assigned terrain. -->
-<!-- In Mixed, only `walk` uses PATR. Turning and standing have no planar travel target. Check -->
+<!-- In Mixed, register `add_patr` on the native `walk` subtask only. Turning and standing have no planar travel target. Check -->
 <!-- `walk/Curriculum/terrain_levels/reallocated_fraction` and the per-type `success_rate` and `home` metrics. -->
 <!--  -->
 <!-- For Z-RL resume, keep the same terrain grid, sub-terrain order and group counts to restore assignments and -->
-<!-- tile statistics. Use the same training flags with `--resume`. For playback, omit the curriculum overrides. -->
+<!-- tile statistics. Use the same training configuration with `--resume`. For playback, use the default curriculum. -->
 <!--  -->
 <!-- ### Native G1 motion tracking -->
 <!--  -->

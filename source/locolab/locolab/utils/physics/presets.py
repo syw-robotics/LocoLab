@@ -2,11 +2,15 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-"""Physics presets shared by the locomotion environments. """
+"""Physics presets shared by the locomotion environments."""
 
 from __future__ import annotations
 
 from typing import TypedDict
+
+from isaaclab_ov.physics import OvPhysxCfg
+
+from isaaclab.utils import configclass
 
 from isaaclab_newton.physics import (
     MJWarpSolverCfg,
@@ -16,9 +20,7 @@ from isaaclab_newton.physics import (
     NewtonSolverCfg,
     SteelSolverCfg,
 )
-from isaaclab_ov.physics import OvPhysxCfg
 
-from isaaclab.utils import configclass
 from isaaclab_tasks.utils import PresetCfg
 
 
@@ -40,7 +42,6 @@ class LocomotionPhysicsCfg(PresetCfg):
             integrator="implicitfast",  # "implicitfast" is recommended in mjlab
             ls_iterations=50,
             ccd_iterations=35,
-            # Be careful!! 
             # Mujoco contact uses convex hull for contact detection, which is not suitable for rough terrain tasks
             use_mujoco_contacts=False,  # whether to use MuJoCo's internal contact solver
             #  tolerance=1e-8,
@@ -75,7 +76,7 @@ class LocomotionPhysicsCfg(PresetCfg):
 class NablaSolverCfg(NewtonSolverCfg):
     """Precompiled flat-ground model with Nabla's native contact detection."""
 
-    class_type: type | str = "locolab.utils.nabla:NablaSolver"
+    class_type: type | str = "locolab.utils.physics.nabla:NablaSolver"
     robot: str = "g1"
     iterations: int = 100
     foot_solref: tuple[float, float] = (0.02, 1.0)

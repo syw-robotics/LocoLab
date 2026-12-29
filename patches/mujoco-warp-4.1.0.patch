@@ -1,0 +1,338 @@
+diff --git a/mujoco_warp/_src/types.py b/mujoco_warp/_src/types.py
+--- a/mujoco_warp/_src/types.py
++++ b/mujoco_warp/_src/types.py
+@@ -2883,6 +2883,10 @@
+   cqacc: array("nworld", "nvmax_pad", float)
+   cqfrc_constraint: array("nworld", "nvmax_pad", float)
+
++  # LocoLab sets these on individual MDP2 simulations before graph capture.
++  fuse_dense_newton = False
++  contact_stream = None
++
+   # warp only fields:
+   nworld: int
+   naconmax: int
+diff --git a/mujoco_warp/_src/solver.py b/mujoco_warp/_src/solver.py
+--- a/mujoco_warp/_src/solver.py
++++ b/mujoco_warp/_src/solver.py
+@@ -2844,6 +2844,9 @@
+   kernel = _update_constraint_efc(track_changes, cone_rows, m.opt.integrator == types.IntegratorType.DISCRETE, det_atomics)
+   sparse = m.is_sparse or _sparse_compact(ctx)
+   efc_stride = efc_threads_per_world(d.nworld, d.njmax, d.qacc.device, kernel) if sparse and not det_atomics else d.njmax
++  if d.fuse_dense_newton:
++    # The kernel strides over the full row count. Limit idle lanes, never the number of constraints.
++    efc_stride = min(d.njmax, 32)
+   wp.launch(
+     kernel,
+     dim=(d.nworld, efc_stride),
+@@ -3650,7 +3653,32 @@
+
+
+ @cache_kernel
+-def _update_gradient_JTDAJ_dense_tiled(nv_pad: int, tile_size: int, njmax: int, nC: int, elliptic: bool = False):
++def _newton_direction(tile_size: int):
++  @wp.func
++  def solve_tile(
++    mat_tile: Any,
++    ctx_grad_in: wp.array2d[float],
++    worldid: int,
++    ctx_search_out: wp.array2d[float],
++    ctx_search_dot_out: wp.array[float],
++    ctx_newton_decrement_out: wp.array[float],
++  ):
++    wp.tile_cholesky_inplace(mat_tile, fill_mode="upper")
++    input_tile = wp.tile_load(ctx_grad_in[worldid], shape=tile_size)
++    output_tile = wp.tile_cholesky_solve(mat_tile, input_tile, fill_mode="upper")
++    sums = wp.tile_reduce(wp.add, wp.tile_map(solve_search_sums, input_tile, output_tile))[0]
++    ctx_search_dot_out[worldid] = sums[0]
++    ctx_newton_decrement_out[worldid] = sums[1]
++    # search has nv entries: the bounds-checked store drops the padding
++    wp.tile_store(ctx_search_out[worldid], wp.tile_map(wp.mul, output_tile, -1.0))
++
++  return solve_tile
++
++
++@cache_kernel
++def _update_gradient_JTDAJ_dense_tiled(
++  nv_pad: int, tile_size: int, njmax: int, nC: int, elliptic: bool = False, fuse: bool = False
++):
+   if njmax < tile_size:
+     tile_size = njmax
+
+@@ -3674,8 +3702,18 @@
+     ctx_cone_coef_in: wp.array2d[types.vec6],
+     ctx_cone_weight_in: wp.array2d[float],
+     ctx_cone_base_in: wp.array2d[int],
++    # Fused small dense Newton step:
++    efc_force_in: wp.array2d[float],
++    efc_Ma_in: wp.array2d[float],
++    qfrc_smooth_in: wp.array2d[float],
+     # Out:
+     ctx_h_out: wp.array3d[float],
++    qfrc_constraint_out: wp.array2d[float],
++    ctx_grad_out: wp.array2d[float],
++    ctx_grad_dot_out: wp.array[float],
++    ctx_search_out: wp.array2d[float],
++    ctx_search_dot_out: wp.array[float],
++    ctx_newton_decrement_out: wp.array[float],
+   ):
+     worldid, rank = wp.tid()
+
+@@ -3683,6 +3721,21 @@
+       return
+
+     nefc = wp.min(nefc_in[worldid], njmax)
++
++    if wp.static(fuse):
++      # Reuse the same block for J.T @ force, the gradient, H and its solve.
++      grad_sq = float(0.0)
++      for j in range(rank, nv, wp.block_dim()):
++        force = float(0.0)
++        for row in range(nefc):
++          force += efc_J_in[worldid, row, j] * efc_force_in[worldid, row]
++        qfrc_constraint_out[worldid, j] = force
++        grad = efc_Ma_in[worldid, j] - qfrc_smooth_in[worldid, j] - force
++        ctx_grad_out[worldid, j] = grad
++        grad_sq += grad * grad
++      grad_dot = wp.tile_reduce(wp.add, wp.tile(grad_sq, preserve_type=True))[0]
++      if rank == 0:
++        ctx_grad_dot_out[worldid] = grad_dot
+
+     # CSR entries have unique destinations, so initializing M needs no atomics.
+     # Densify M's upper triangle from CSR into the shared H tile (Cholesky reads fill_mode="upper").
+@@ -3748,7 +3801,13 @@
+
+       sum_val += wp.tile_matmul(J_ki, J_kj)
+
+-    wp.tile_store(ctx_h_out[worldid], sum_val, bounds_check=False)
++    if wp.static(fuse):
++      # The next iteration rebuilds H, so factor it here while it is still in shared memory.
++      wp.static(_newton_direction(nv_pad))(
++        sum_val, ctx_grad_out, worldid, ctx_search_out, ctx_search_dot_out, ctx_newton_decrement_out
++      )
++    else:
++      wp.tile_store(ctx_h_out[worldid], sum_val, bounds_check=False)
+
+   return kernel
+
+@@ -3802,15 +3861,10 @@
+       if state_changed_count_in[worldid] == 0:
+         return
+
+-    mat_tile = wp.tile_load(h_in[worldid], shape=(TILE_SIZE, TILE_SIZE))
+-    wp.tile_cholesky_inplace(mat_tile, fill_mode="upper")
+-    input_tile = wp.tile_load(ctx_grad_in[worldid], shape=TILE_SIZE)
+-    output_tile = wp.tile_cholesky_solve(mat_tile, input_tile, fill_mode="upper")
+-    sums = wp.tile_reduce(wp.add, wp.tile_map(solve_search_sums, input_tile, output_tile))[0]
+-    ctx_search_dot_out[worldid] = sums[0]
+-    ctx_newton_decrement_out[worldid] = sums[1]
+-    # search has nv entries: the bounds-checked store drops the padding
+-    wp.tile_store(ctx_search_out[worldid], wp.tile_map(wp.mul, output_tile, -1.0))
++    mat_tile = wp.tile_load(h_in[worldid], shape=(TILE_SIZE, TILE_SIZE), storage="shared")
++    wp.static(_newton_direction(tile_size))(
++      mat_tile, ctx_grad_in, worldid, ctx_search_out, ctx_search_dot_out, ctx_newton_decrement_out
++    )
+
+   return kernel
+
+@@ -5112,7 +5166,9 @@
+   return max(min_groups, min(max_groups, _JTDAJ_OVERSUBSCRIBE_WAVES * device_warps // nworld))
+
+
+-def _update_gradient(m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = False, grad: bool = True):
++def _update_gradient(
++  m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = False, grad: bool = True, fuse: bool = False
++):
+   # grad = Ma - qfrc_smooth - qfrc_constraint (CG iterations set it in _update_qfrc_constraint)
+   if m.opt.solver == types.SolverType.CG:
+     if grad:
+@@ -5123,7 +5179,7 @@
+         outputs=[ctx.grad, ctx.grad_dot],
+         block_dim=m.block_dim.update_gradient_grad,
+       )
+-  else:
++  elif not fuse:
+     wp.launch(
+       _update_gradient_zero_grad_dot(False),
+       dim=d.nworld,
+@@ -5241,7 +5297,9 @@
+         )
+       else:
+         wp.launch_tiled(
+-          _update_gradient_JTDAJ_dense_tiled(m.nv_pad, types.TILE_SIZE_JTDAJ_DENSE, d.njmax, m.M_colind.shape[0], elliptic),
++          _update_gradient_JTDAJ_dense_tiled(
++            m.nv_pad, types.TILE_SIZE_JTDAJ_DENSE, d.njmax, m.M_colind.shape[0], elliptic, fuse
++          ),
+           dim=d.nworld,
+           inputs=[
+             m.nv,
+@@ -5256,10 +5314,15 @@
+             ctx.cone_coef,
+             ctx.cone_weight,
+             ctx.cone_base,
++            d.efc.force,
++            d.efc.Ma,
++            d.qfrc_smooth,
+           ],
+-          outputs=[ctx.h],
++          outputs=[ctx.h, d.qfrc_constraint, ctx.grad, ctx.grad_dot, ctx.search, ctx.search_dot, ctx.newton_decrement],
+           block_dim=m.block_dim.update_gradient_JTDAJ_dense,
+         )
++        if fuse:
++          return
+
+     if is_discrete:
+       _add_discrete_metric_h(m, d, ctx.h, ctx.done, ctx.efm_con)
+@@ -5681,8 +5744,9 @@
+     if not _linesearch_update_efc(m, d):
+       _update_efc_force(m, d, ctx)
+     cg = m.opt.solver == types.SolverType.CG
+-    _update_qfrc_constraint(m, d, ctx, write_grad=cg)
+-    _update_gradient(m, d, ctx, compact=compact, grad=not cg)
++    if not d.fuse_dense_newton:
++      _update_qfrc_constraint(m, d, ctx, write_grad=cg)
++    _update_gradient(m, d, ctx, compact=compact, grad=not cg, fuse=d.fuse_dense_newton)
+
+   # Hager-Zhang conjugate direction update
+   if m.opt.solver == types.SolverType.CG:
+diff --git a/mujoco_warp/_src/forward.py b/mujoco_warp/_src/forward.py
+--- a/mujoco_warp/_src/forward.py
++++ b/mujoco_warp/_src/forward.py
+@@ -3049,15 +3049,17 @@
+   # Connect/weld Jdot*v reads cvel and cdof_dot while constructing acceleration targets.
+   if needs_eq_com_vel(m):
+     smooth.com_vel(m, d)
+-  constraint.make_constraint(m, d)
+-
+-  # flag contacts and rows dropped by this pass: forward and the RK4 stages never reach _advance
+-  wp.launch(
+-    _check_overflow_builder(int(m.opt.warn_overflow)),
+-    dim=d.nworld,
+-    inputs=[d.nefc, d.nworld, d.naconmax, d.njmax, d.nacon, d.ncollision],
+-    outputs=[d.overflow],
+-  )
++  # External Newton contacts can be assembled while smooth dynamics run.
++  with wp.ScopedStream(d.contact_stream):
++    constraint.make_constraint(m, d)
++
++    # flag contacts and rows dropped by this pass: forward and the RK4 stages never reach _advance
++    wp.launch(
++      _check_overflow_builder(int(m.opt.warn_overflow)),
++      dim=d.nworld,
++      inputs=[d.nefc, d.nworld, d.naconmax, d.njmax, d.nacon, d.ncollision],
++      outputs=[d.overflow],
++    )
+
+   if sleep_enabled:
+     if m.neq > 0:
+@@ -3956,6 +3958,10 @@
+   fwd_actuation(m, d)
+   fwd_acceleration(m, d, factorize=True)
+
++  # The solver is the first consumer of constraint rows on the external-contact path.
++  if d.contact_stream is not None:
++    wp.wait_stream(d.contact_stream)
++    d.contact_stream = None
+   solver.solve(m, d)
+   if m.opt.integrator == IntegratorType.DISCRETE:
+     _launch_discrete_free_gyro(m, d, d.qacc, d.qacc, False)
+diff --git a/mujoco_warp/_src/solver_test.py b/mujoco_warp/_src/solver_test.py
+--- a/mujoco_warp/_src/solver_test.py
++++ b/mujoco_warp/_src/solver_test.py
+@@ -1902,8 +1902,11 @@
+           ctx.cone_coef,
+           ctx.cone_weight,
+           ctx.cone_base,
++          d.efc.force,
++          d.efc.Ma,
++          d.qfrc_smooth,
+         ],
+-        outputs=[ctx.h],
++        outputs=[ctx.h, d.qfrc_constraint, ctx.grad, ctx.grad_dot, ctx.search, ctx.search_dot, ctx.newton_decrement],
+         block_dim=m.block_dim.update_gradient_JTDAJ_dense,
+       )
+       return np.triu(ctx.h.numpy()[:, : m.nv, : m.nv])
+diff --git a/newton/_src/solvers/mujoco/kernels.py b/newton/_src/solvers/mujoco/kernels.py
+--- a/newton/_src/solvers/mujoco/kernels.py
++++ b/newton/_src/solvers/mujoco/kernels.py
+@@ -597,7 +597,7 @@
+
+ # Kernel functions
+ # fast math only approximates div/sqrt here; keep transcendentals out of this kernel
+-@wp.kernel(module="unique", module_options={"fast_math": True})
++@wp.kernel(module="unique", module_options={"fast_math": True}, grid_stride=True)
+ def convert_newton_contacts_to_mjwarp_kernel(
+     body_q: wp.array[wp.transform],
+     shape_body: wp.array[int],
+@@ -1750,6 +1750,13 @@
+     eq_data_out[world, mjc_eq] = data
+
+
++@wp.kernel(module="unique", enable_backward=False, grid_stride=True)
++def clear_contact_forces_kernel(count: wp.array[int], forces: wp.array[wp.spatial_vector]):
++    i = wp.tid()
++    if i < count[0]:
++        forces[i] = wp.spatial_vector()
++
++
+ def create_convert_mjw_contacts_to_newton_kernel():
+     """Create contact conversion kernel; deferred so ``wp.static`` doesn't import mujoco_warp at module load."""
+
+diff --git a/newton/_src/solvers/mujoco/solver_mujoco.py b/newton/_src/solvers/mujoco/solver_mujoco.py
+--- a/newton/_src/solvers/mujoco/solver_mujoco.py
++++ b/newton/_src/solvers/mujoco/solver_mujoco.py
+@@ -87,6 +87,7 @@
+     apply_mjc_qfrc_kernel,
+     build_ref_q_kernel,
+     capture_actuator_dampratio_kernel,
++    clear_contact_forces_kernel,
+     collect_overflow_kernel,
+     convert_mj_coords_to_warp_kernel,
+     convert_mj_particles_to_warp_kernel,
+@@ -5606,7 +5607,9 @@
+                             "contacts is required when use_mujoco_contacts=False "
+                             "(MuJoCo Warp does not run its own collision detection)."
+                         )
+-                    self._convert_contacts_to_mjwarp(self.model, state_in, contacts)
++                    stream = getattr(self.mjw_data, "contact_stream", None)
++                    with wp.ScopedStream(stream):
++                        self._convert_contacts_to_mjwarp(self.model, state_in, contacts)
+                 # Always clear d.overflow before the step so observables.overflow
+                 # reflects only the current step (d.overflow uses |= accumulation).
+                 self.mjw_data.overflow.zero_()
+@@ -6194,9 +6197,13 @@
+         self.mjw_model.flg_surfacevel = (
+             contacts.rigid_contact_surface_velocity is not None or self._mocap_twist is not None
+         )
++        # Large self-collision buffers reserve millions of slots. A grid-stride loop still visits
++        # every slot without scheduling one thread per reserved contact.
++        stream = getattr(self.mjw_data, "contact_stream", None)
+         wp.launch(
+             convert_newton_contacts_to_mjwarp_kernel,
+             dim=(launch_dim,),
++            max_blocks=4 * model.device.sm_count if stream is not None else 0,
+             inputs=[
+                 state_in.body_q,
+                 model.shape_body,
+@@ -7428,7 +7435,20 @@
+                 )
+
+             if contact_f is not None:
+-                contact_f.zero_()
++                if contact_f is getattr(self, "_tracked_contact_f", None):
++                    # Only the previous export can have left nonzero rows. Clear it before
++                    # writing the current contacts, including rows skipped by the mapping.
++                    wp.launch(
++                        clear_contact_forces_kernel,
++                        dim=len(contact_f),
++                        max_blocks=4 * self.model.device.sm_count,
++                        inputs=[self._previous_force_count],
++                        outputs=[contact_f],
++                        device=self.model.device,
++                    )
++                    wp.copy(self._previous_force_count, contacts.rigid_contact_count)
++                else:
++                    contact_f.zero_()
+             wp.launch(
+                 self._convert_mjw_contacts_to_newton_kernel,
+                 dim=contacts.rigid_contact_max if preserve_geometry else mj_data.naconmax,

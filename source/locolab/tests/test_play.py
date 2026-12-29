@@ -56,7 +56,7 @@ def test_first_episode_scores_use_each_groups_clock_and_ignore_autoresets(capsys
 
     fast, slow = group(0.02), group(0.04)
     task = SimpleNamespace(
-        native_task=True,
+        native_execution=True,
         device="cpu",
         num_envs=2,
         groups={"fast": fast, "slow": slow},

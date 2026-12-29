@@ -10,7 +10,7 @@ import warp as wp
 from isaaclab_experimental import mdp2
 from locolab.utils.mdp2.backend import apply_mdp_backend, make_mdp_env, wrap_z_rl_env
 from locolab.utils.mdp2.conversion import warp_for
-from locolab.utils.mdp2.envs.compat import ManagerTaskMDP2Env
+from locolab.utils.mdp2.envs.compat import CompatManagerMDP2Env
 
 from isaaclab.app import launch_simulation
 from isaaclab.managers import ObservationManager, ObservationTermCfg, RewardTermCfg
@@ -55,7 +55,7 @@ def test_warp_manager_lifecycle(task, monkeypatch):
     for group in vars(cfg.observations).values():
         if hasattr(group, "enable_corruption"):
             group.enable_corruption = False
-    original_reset = ManagerTaskMDP2Env._reset_worlds
+    original_reset = CompatManagerMDP2Env._reset_worlds
 
     def checked_reset(env, mask):
         if mask is env._resets:
@@ -92,9 +92,9 @@ def test_warp_manager_lifecycle(task, monkeypatch):
         if mask is env._resets:
             reference.reset(mask.torch.nonzero().flatten())
 
-    monkeypatch.setattr(ManagerTaskMDP2Env, "_reset_worlds", checked_reset)
+    monkeypatch.setattr(CompatManagerMDP2Env, "_reset_worlds", checked_reset)
     with launch_simulation(cfg, Namespace()), torch.inference_mode():
-        env = ManagerTaskMDP2Env(cfg=cfg)
+        env = CompatManagerMDP2Env(cfg=cfg)
         try:
             assert env._native_actions
             if task == "Tracking-Flat-G1":
@@ -204,7 +204,7 @@ def test_manager_capture():
     cfg.observations.policy.history_order = "time"
     cfg.observations.policy.history_newest_first = True
 
-    class CheckedEnv(ManagerTaskMDP2Env):
+    class CheckedEnv(CompatManagerMDP2Env):
         def __init__(self, run):
             task = cfg.copy()
             task.sim, task.scene, task.seed, task.capture = run.sim, run.scene, run.seed, run.capture
@@ -236,7 +236,7 @@ def test_native_g1_velocity_schedule():
     with launch_simulation(cfg, Namespace()), torch.inference_mode():
         env = make_mdp_env(task, cfg, "mdp2")
         try:
-            assert env.native_task
+            assert env.native_execution
             env.reset(seed=42)
             action = torch.zeros(env.action_space.shape, device=env.device)
             composer = env.scene["robot"].permanent_wrench_composer
@@ -262,6 +262,56 @@ def test_native_g1_velocity_schedule():
             env.close()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises MJWarp's captured velocity step")
+@pytest.mark.parametrize("task", ["Velocity-Flat-Go2W", "Velocity-Flat-G1"])
+def test_mjwarp_captured_step(task):
+    import locolab.tasks  # noqa: F401
+    import mujoco_warp as mjw
+
+    if not hasattr(mjw.Data, "fuse_dense_newton"):
+        pytest.skip("Requires LocoLab's private MJWarp patch")
+    cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=["physics=newton_mjwarp"])
+    cfg.scene.num_envs = 2048
+    with launch_simulation(cfg, Namespace()), torch.inference_mode():
+        env = make_mdp_env(task, cfg, "mdp2")
+        try:
+            backend = env.sim.backend_manager.backend
+            solver = backend.solver
+            model, data = solver.mjw_model, solver.mjw_data
+            env.reset(seed=42)
+            action = torch.zeros(env.action_space.shape, device=env.device)
+            for _ in range(16):
+                env.step(action)
+            assert env.is_captured and data.contact_stream is None
+            if task == "Velocity-Flat-G1":
+                # Dropping all contacts must clear every force from the previous replay.
+                assert not data.fuse_dense_newton
+                forces = backend.contact_observables.contact_f
+                assert wp.to_torch(forces).any()
+                backend.contacts.rigid_contact_count.zero_()
+                solver._populate_contact_observables(backend.contacts, forces, preserve_geometry=True)
+                assert solver._previous_force_count.numpy()[0] == 0
+                assert not wp.to_torch(forces).any()
+                return
+
+            assert data.fuse_dense_newton
+            assert data.nefc.numpy().max() > 32  # Exercise the second pass over constraint rows.
+
+            # Replay the same assembled system and warm start with both solver paths.
+            outputs = (data.qacc, data.qfrc_constraint, data.solver_niter, data.overflow)
+            data.fuse_dense_newton = False
+            data.overflow.zero_()
+            mjw.solve(model, data)
+            reference = [buf.numpy().copy() for buf in outputs]
+            data.fuse_dense_newton = True
+            data.overflow.zero_()
+            mjw.solve(model, data)
+            for buf, expected in zip(outputs, reference):
+                torch.testing.assert_close(buf.numpy(), expected)
+        finally:
+            env.close()
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Compares Newton terrain scans across partial resets")
 def test_go2w_control_step_scan():
     import locolab.tasks  # noqa: F401
@@ -273,7 +323,7 @@ def test_go2w_control_step_scan():
     terrain = cfg.scene.terrain.terrain_generator
     terrain.num_rows, terrain.num_cols, terrain.seed = 3, 8, 42
 
-    class CheckedEnv(ManagerTaskMDP2Env):
+    class CheckedEnv(CompatManagerMDP2Env):
         def __init__(self, run):
             task = cfg.copy()
             task.sim, task.seed, task.capture = run.sim, run.seed, run.capture
@@ -371,24 +421,32 @@ def test_split_shared_policy_and_independent_steps():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Runs three Newton simulations with distinct control rates")
 @pytest.mark.parametrize("patr", [False, True])
 def test_mixed_groups_control_intervals(patr):
-    import locolab.tasks  # noqa: F401
+    from unittest.mock import Mock
+
+    from locolab.entrypoints.z_rl.train import _configure_curriculum_checkpoint
+    from locolab.tasks.manager_based.locomotion.velocity.config.unitree_go2.mixed_env_cfg import Go2MixedEnvCfg
+    from locolab.tasks.manager_based.locomotion.velocity.mdp2.patr import add_patr
+    from locolab.utils.mdp2.envs.split_cfg import create_split_env
     from locolab.utils.mdp2.z_rl.split_runner import group_schedule
 
-    task = "Velocity-Mixed-Go2-WalkTurnStand"
-    cfg, agent = resolve_task_config(
-        task,
-        "z_rl_cfg_entry_point",
-        overrides=[
-            "env.scene.num_envs=12",
-            f"env.patr={patr}",
-            'env.group_decimation={"turn":8,"stand":16}',
-        ],
-    )
+    from isaaclab_tasks.utils.hydra import resolve_presets
+
+    cfg = resolve_presets(Go2MixedEnvCfg())
+    cfg.scene.num_envs = 12
+    cfg.group_decimation = {"turn": 8, "stand": 16}
     cfg.seed = 42
+    if patr:
+        walk = cfg.task.subtasks["walk"]
+        add_patr(walk, cfg.scene.terrain.terrain_generator, walk.terminations["time_out"].episode_length_s)
     with launch_simulation(cfg, Namespace()), torch.inference_mode():
-        env = make_mdp_env(task, apply_mdp_backend(cfg, "mdp2"), "mdp2")
+        env = create_split_env(cfg)
         try:
             policy = wrap_z_rl_env(env, clip_actions=1.0)
+            runner = Mock()
+            save = runner.save
+            _configure_curriculum_checkpoint(runner, env, resume=False, mdp_backend="mdp2")
+            if not patr:
+                assert runner.save is save
             assert [group.step_dt for group in env.groups.values()] == pytest.approx([0.02, 0.04, 0.08])
             assert cfg.decimation == 4
             actions = torch.zeros(env.action_space.shape, device=env.device)
@@ -396,7 +454,7 @@ def test_mixed_groups_control_intervals(patr):
             if patr:
                 walk.scene.env_origins[0, 0] -= 5.0
                 walk.episode_length_buf[0] = walk.max_episode_length - 1
-            for active in group_schedule(env.groups, agent.group_periods, 8):
+            for active in group_schedule(env.groups, None, 8):
                 obs, reward, _, info = policy.step(actions, groups=active)
                 assert obs["policy"].shape == (12, 48)
                 assert torch.isfinite(reward).all()
@@ -410,7 +468,8 @@ def test_mixed_groups_control_intervals(patr):
             if patr:
                 assert walk._step_graph is not None
                 assert mdp2.quantities.commanded_distance not in env.groups["turn"].state.arrays
-                before = walk.checkpoint()
+                runner.save("model.pt")
+                before = save.call_args.kwargs["infos"]["mdp2_curriculum"]["walk"]
                 assert before["events.terrain_levels.level"].tolist() == [1, 0, 0, 0]
                 policy.step(actions, groups=["turn"])
                 torch.testing.assert_close(walk.checkpoint(), before)
@@ -438,7 +497,7 @@ def test_native_velocity_from_manager(task_name, patr):
     import locolab.tasks  # noqa: F401
     from isaaclab_experimental.envs import MDP2RLEnvCfg
     from isaaclab_experimental.envs.mdp2_verify import verify_capture
-    from locolab.utils.mdp2.envs.native import NativeManagerTaskEnv
+    from locolab.utils.mdp2.envs.native import NativeManagerMDP2Env
 
     cfg, _ = resolve_task_config(task_name, "z_rl_cfg_entry_point", overrides=["env.scene.num_envs=8"])
     rough = "Rough" in task_name
@@ -447,14 +506,16 @@ def test_native_velocity_from_manager(task_name, patr):
         terrain = cfg.scene.terrain.terrain_generator
         terrain.num_rows, terrain.num_cols, terrain.seed = 3, 8 if wheels else 4, 42
         if patr:
-            cfg.enable_patr()
+            from locolab.tasks.manager_based.locomotion.velocity.mdp import terrain_levels_patr
+
+            cfg.curriculum.terrain_levels.func = terrain_levels_patr
             cfg.curriculum.terrain_levels.params.update(min_episodes=1.0, s_cut=0.25, d_up=0.2)
     cfg.commands.base_velocity.resampling_time_range = (0.04, 0.04)
     cfg.events.push_robot_by_setting_velocity.interval_range_s = (0.06, 0.06)
     cfg.observations.policy.enable_corruption = False
     cfg.compute_final_obs = True
 
-    class CheckedEnv(NativeManagerTaskEnv):
+    class CheckedEnv(NativeManagerMDP2Env):
         def __init__(self, run):
             task = cfg.copy()
             task.sim, task.scene, task.seed, task.capture = run.sim, run.scene, run.seed, run.capture
@@ -541,8 +602,8 @@ def test_native_motion_capture():
     import locolab.tasks  # noqa: F401
     from isaaclab_experimental.envs import MDP2RLEnvCfg
     from isaaclab_experimental.envs.mdp2_verify import verify_capture
-    from locolab.utils.mdp2.envs.native import NativeManagerTaskEnv
-    from locolab.utils.mdp2.mdp.commands.motion import MotionCommand
+    from locolab.tasks.manager_based.locomotion.tracking.mdp.commands import MotionCommand
+    from locolab.utils.mdp2.envs.native import NativeManagerMDP2Env
 
     clip = os.environ.get("LOCOLAB_TEST_MOTION")
     if not clip:
@@ -555,7 +616,7 @@ def test_native_motion_capture():
     cfg.observations.policy.history_length = 3
     cfg.compute_final_obs = True
 
-    class CheckedEnv(NativeManagerTaskEnv):
+    class CheckedEnv(NativeManagerMDP2Env):
         def __init__(self, run):
             task = cfg.copy()
             task.sim, task.scene, task.seed, task.capture = run.sim, run.scene, run.seed, run.capture
@@ -738,9 +799,11 @@ def test_native_rough_curriculum():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Exercises captured PATR reset events")
 def test_native_patr_reassign_and_resume():
     import locolab.tasks  # noqa: F401
+    from locolab.tasks.manager_based.locomotion.velocity.mdp import terrain_levels_patr
 
     task = "Velocity-Rough-Go2"
-    cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=["env.scene.num_envs=8", "env.patr=True"])
+    cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=["env.scene.num_envs=8"])
+    cfg.curriculum.terrain_levels.func = terrain_levels_patr
     generator = cfg.scene.terrain.terrain_generator
     generator.num_rows, generator.num_cols, generator.seed = 2, 2, 42
     generator.sub_terrains = {k: generator.sub_terrains[k] for k in ("stairs_30", "stairs_30_inv")}

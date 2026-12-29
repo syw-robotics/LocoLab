@@ -1,4 +1,8 @@
-"""Terrain reassignment as a capturable Isaac Lab MDP2 reset event."""
+"""Terrain reassignment as a capturable Isaac Lab MDP2 reset event.
+
+``home`` in checkpoints and logs refers to the primary terrain assigned at startup.
+``state.home`` tracks its difficulty while ``state.level`` and ``state.column`` track the active tile.
+"""
 
 import math
 
@@ -71,8 +75,8 @@ def _collect(
         if success:
             wp.atomic_add(state.delta, row, col, 1, 1.0)
 
-    kind = int(grid.types[grid.home_columns[w]])
-    if int(grid.types[col]) == kind:
+    primary_type = int(grid.types[grid.home_columns[w]])
+    if int(grid.types[col]) == primary_type:
         level = state.home[w]
         if success:
             level += 1.0
@@ -80,7 +84,7 @@ def _collect(
             level = wp.max(level - 1.0, 0.0)
         if level >= float(state.delta.shape[0]):
             level = wp.floor(wp.randf(wp.rand_init(rng[w], 0)) * float(state.delta.shape[0]))
-        wp.atomic_add(state.sums, kind, level - state.home[w])
+        wp.atomic_add(state.sums, primary_type, level - state.home[w])
         state.home[w] = level
 
 
@@ -155,16 +159,16 @@ def _assign(
     if not mask[w]:
         return
     col = int(grid.home_columns[w])
-    kind = int(grid.types[col])
+    primary_type = int(grid.types[col])
     # Explicit resets, including resume, reapply the saved tile without scoring it.
     if state.finished[w] != 0.0:
         row = state.home[w]
-        if state.scores[kind] >= s_cut:
+        if state.scores[primary_type] >= s_cut:
             index = _destination(grid, state.scores, rng[w], s_cut, alpha)
             if index >= 0:
                 col = int(grid.columns[index])
-                dest = int(grid.types[col])
-                row = wp.rint(state.sums[dest] / float(grid.home_counts[dest]))
+                target_type = int(grid.types[col])
+                row = wp.rint(state.sums[target_type] / float(grid.home_counts[target_type]))
         state.column[w] = float(col)
         state.level[w] = row
 
@@ -174,9 +178,9 @@ def _assign(
     if previous != current:
         wp.atomic_sub(state.counts, previous, 0, 1.0)
         wp.atomic_add(state.counts, current, 0, 1.0)
-        if previous != kind:
+        if previous != primary_type:
             wp.atomic_sub(state.counts, previous, 2, 1.0)
-        if current != kind:
+        if current != primary_type:
             wp.atomic_add(state.counts, current, 2, 1.0)
     wp.atomic_sub(state.counts, previous, 1, float(grid.levels[w]))
     wp.atomic_add(state.counts, current, 1, state.level[w])
@@ -189,15 +193,15 @@ def _assign(
 @wp.kernel
 def _report(grid: _Grid, state: _Progress):
     total = float(0.0)
-    guests = float(0.0)
+    reassigned = float(0.0)
     for k in range(state.counts.shape[0]):
         total += state.counts[k, 1]
-        guests += state.counts[k, 2]
+        reassigned += state.counts[k, 2]
         state.metrics[2 + 3 * k] = state.counts[k, 1] / wp.max(1.0, state.counts[k, 0])
         state.metrics[3 + 3 * k] = state.sums[k] / float(grid.home_counts[k])
         state.metrics[4 + 3 * k] = state.scores[k]
     state.metrics[0] = total / float(grid.levels.shape[0])
-    state.metrics[1] = guests / float(grid.levels.shape[0])
+    state.metrics[1] = reassigned / float(grid.levels.shape[0])
 
 
 def _init(ctx, *, duration, **params):
@@ -214,8 +218,8 @@ def _init(ctx, *, duration, **params):
     else:
         types = indices[0]
     n = len(gen.sub_terrains)
-    home = terrain.terrain_types.clone()
-    ctx.state["column"].copy_(home)
+    primary_columns = terrain.terrain_types.clone()
+    ctx.state["column"].copy_(primary_columns)
     grid = _Grid()
     grid.origins = wp.from_torch(terrain.terrain_origins, dtype=wp.vec3)
     grid.types = wp.from_torch(types)
@@ -223,8 +227,8 @@ def _init(ctx, *, duration, **params):
     starts = types.new_zeros(n + 1)
     starts[1:] = torch.bincount(types, minlength=n).cumsum(0)
     grid.starts = wp.from_torch(starts)
-    grid.home_columns = wp.from_torch(home)
-    home_counts = torch.bincount(types[home], minlength=n)
+    grid.home_columns = wp.from_torch(primary_columns)
+    home_counts = torch.bincount(types[primary_columns], minlength=n)
     grid.home_counts = wp.from_torch(home_counts.clamp_min(1))
     grid.levels = wp.from_torch(terrain.terrain_levels)
     grid.assigned = wp.from_torch(terrain.terrain_types)
@@ -234,12 +238,16 @@ def _init(ctx, *, duration, **params):
         setattr(state, name, wp.from_torch(tensor))
     state.delta = wp.empty_like(state.totals)
     state.any_done = wp.empty(1, dtype=int, device=str(device))
-    # Maintain counts, summed levels and guest counts only at resets.
+    # Maintain counts, summed levels and reassigned counts only at resets.
     counts = torch.zeros((n, 3), device=device)
     counts[:, 0] = home_counts
     counts[:, 1].index_add_(0, terrain.env_terrain_indices, terrain.terrain_levels.float())
     state.counts = wp.from_torch(counts)
     ctx.cache.update(grid=grid, state=state, horizon=float(math.ceil(duration / ctx.step_dt)))
+    tags = ["all", "reallocated_fraction"]
+    for kind in gen.sub_terrains:
+        tags.extend((kind, f"home/{kind}", f"success_rate/{kind}"))
+    ctx.cache["curriculum_logs"] = tags, ctx.state["metrics"]
 
 
 def _reset(
@@ -336,14 +344,3 @@ def add_patr(
         },
     )
     task.events = {name: event, **task.events}
-
-
-def patr_logs(env, name="terrain_levels", by_type=True):
-    values = env.state.arrays[mdp2.term_state(f"events.{name}", "metrics")].torch
-    prefix = f"Curriculum/{name}"
-    if not by_type:
-        return (prefix,), values[:1]
-    tags = ["all", "reallocated_fraction"]
-    for kind in env.scene.terrain.cfg.terrain_generator.sub_terrains:
-        tags.extend((kind, f"home/{kind}", f"success_rate/{kind}"))
-    return tuple(f"{prefix}/{tag}" for tag in tags), values

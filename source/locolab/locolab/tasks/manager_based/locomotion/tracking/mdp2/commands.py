@@ -8,7 +8,7 @@ from isaaclab.managers import CommandTerm
 from isaaclab.utils.warp import ProxyArray
 from isaaclab.utils.warp.math import yaw_quat
 
-from locolab.tasks.manager_based.locomotion.tracking.mdp.commands import MotionCommand
+from ..mdp.commands import MotionCommand
 
 
 @wp.kernel
@@ -324,6 +324,9 @@ class WarpMotionCommand(MotionCommand):
                 device=self.device,
             )
             start += source.shape[1]
+
+    def mdp2_command_observation(self):
+        return mdp2.Observation(mdp2.Term(warp=self.gather, shape=("worlds", self.command_dim)))
 
     @property
     def command(self):

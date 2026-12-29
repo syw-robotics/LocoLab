@@ -12,17 +12,17 @@ from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab.managers import CurriculumManager, RecorderManager
 
 from locolab.tasks.manager_based.locomotion.velocity.mdp.events import apply_assistive_force
+from locolab.tasks.manager_based.locomotion.velocity.mdp2.actions import WarpDelayedAction
+from locolab.utils.physics.mesh_queries import install_mesh_queries
 
-from ..mdp.actions import WarpDelayedAction
 from ..mdp.events import BoundEvent
 from ..mdp.observations import WarpObservationManager
-from .base import ManagerTermsEnv
-from .mesh_queries import install_mesh_queries
+from .base import ManagerMDP2Env
 
 logger = logging.getLogger(__name__)
 
 
-class ManagerTaskMDP2Env(ManagerTermsEnv):
+class CompatManagerMDP2Env(ManagerMDP2Env):
     """MDP2 owns physics, action dispatch and reward/termination evaluation.
 
     Commands, events, observation history and same-step reset callbacks retain the task's
@@ -62,7 +62,7 @@ class ManagerTaskMDP2Env(ManagerTermsEnv):
             "observation_postprocessing": [
                 g
                 for g in observations.active_terms
-                if g not in observations._warp_groups or not observations._warp_groups[g][-1]
+                if g not in observations._warp_groups or not observations._warp_groups[g].direct
             ],
             "rewards": [n for n, use in task.rewards.items() if use.term.warp is None],
             "terminations": [
@@ -130,8 +130,9 @@ class ManagerTaskMDP2Env(ManagerTermsEnv):
             "last_episode_dones": self.termination_manager._last_episode_dones,
         }
         # verify_capture also needs the observations compiled outside the main transition.
-        for _, _, transition, _, _ in self.observation_manager._warp_groups.values():
-            buffers.update({f"observations.{name}": value.torch for name, value in transition.observations.items()})
+        for group in self.observation_manager._warp_groups.values():
+            for name, value in group.transition.observations.items():
+                buffers[f"observations.{name}"] = value.torch
         return buffers
 
     def _after_evaluate(self):
@@ -194,6 +195,7 @@ class ManagerTaskMDP2Env(ManagerTermsEnv):
             self.action_manager.prev_action.copy_(self.action_manager.action)
         else:
             self.action_manager.process_action(action)
+        # MDP2 evaluates the outgoing episode and calls _reset_worlds before managers sample the next inputs.
         self._step_or_replay(action)
         self.command_manager.compute(dt=self.step_dt)
         if "interval" in self.event_manager.active_terms:

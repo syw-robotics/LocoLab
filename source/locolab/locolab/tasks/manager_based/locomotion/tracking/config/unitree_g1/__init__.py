@@ -19,3 +19,13 @@ register_manager_based_rl_env(
         "z_rl_cfg_entry_point": f"{agents.__name__}.z_rl_ppo_cfg:G1TrackingPPORunnerCfg",
     },
 )
+
+register_manager_based_rl_env(
+    task_id="NablaPO-Tracking-Flat-G1",
+    env_cfg_module=f"{__name__}.tracking_flat_env_cfg",
+    env_cfg_name="G1TrackingNablaPOEnvCfg",
+    play_env_cfg_name="G1TrackingEnvCfg_PLAY",
+    agent_cfg_entry_points={
+        "z_rl_cfg_entry_point": f"{agents.__name__}.z_rl_nabla_po_cfg:G1TrackingNablaPORunnerCfg",
+    },
+)

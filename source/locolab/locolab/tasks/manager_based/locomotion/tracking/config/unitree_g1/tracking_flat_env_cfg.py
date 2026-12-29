@@ -115,6 +115,13 @@ class G1TrackingEnvCfg(ManagerBasedRLEnvCfg):
 
 
 @configclass
+class G1TrackingNablaPOEnvCfg(G1TrackingEnvCfg):
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.sim.physics.default = self.sim.physics.newton_nabla
+
+
+@configclass
 class G1TrackingEnvCfg_PLAY(G1TrackingEnvCfg):
     def __post_init__(self) -> None:
         super().__post_init__()

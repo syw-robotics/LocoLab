@@ -405,20 +405,20 @@ def feet_slide(
 
 
 def wheel_contact_pattern(env: ManagerBasedRLEnv, command_name: str, sensor_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Keep wheels down while rolling and reward completed steps for lateral motion or a turn."""
+    """Reward alternating diagonal support in FR, FL, RR, RL order and grounded rolling."""
     command = env.command_manager.get_command(command_name)
     # A turn demands sideways velocity at the front and rear wheels, roughly 0.20 m from the base center.
-    step_demand = ((command[:, 1].abs() + 0.20 * command[:, 2].abs()) / 0.30).clamp(max=1.0)
+    step_demand = ((command[:, 1].abs() + 0.20 * command[:, 2].abs()) / 0.10).clamp(max=1.0)
     sensor = env.scene.sensors[sensor_cfg.name]
-    touchdown = sensor.compute_first_contact(env.step_dt).torch[:, sensor_cfg.body_ids]
-    last_air_time = sensor.data.last_air_time.torch[:, sensor_cfg.body_ids]
-    steps = ((last_air_time - 0.07).clamp(0.0, 0.17) * touchdown).sum(dim=1)
     air_time = sensor.data.current_air_time.torch[:, sensor_cfg.body_ids]
+    contact_time = sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids]
+    fr, fl, rr, rl = (contact_time > 0.0).unbind(dim=1)
+    diagonal = (fr == rl) & (fl == rr) & (fr != fl)
+    # Credit starts at the last wheel transition and expires at the oldest, including stance.
+    shortest, longest = torch.aminmax(air_time + contact_time, dim=1)
+    trot = diagonal * (shortest / 0.07).clamp(max=1.0) * ((0.28 - longest) / 0.10).clamp(0.0, 1.0)
     airborne = (air_time > 0.04).sum(dim=1)
-    # Give credit during a swing and let it expire so a held-up wheel cannot collect reward indefinitely.
-    swing = (air_time / 0.07).clamp(max=1.0) * ((0.28 - air_time) / 0.10).clamp(0.0, 1.0)
-    stepping = steps + 0.10 * (swing.sum(dim=1) - (airborne - 2).clamp_min(0))
-    return step_demand * stepping - 0.025 * (1.0 - step_demand) * airborne
+    return step_demand * trot - 0.10 * (1.0 - step_demand) * airborne
 
 
 def wheel_lateral_slip(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg) -> torch.Tensor:

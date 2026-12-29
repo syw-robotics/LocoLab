@@ -60,8 +60,8 @@ def manager_task(monkeypatch):
 
 def test_native_selection_and_errors(manager_task, monkeypatch, capsys):
     manager, compiled = Mock(), Mock()
-    monkeypatch.setattr(compat, "ManagerTaskMDP2Env", manager)
-    monkeypatch.setattr(native, "NativeManagerTaskEnv", compiled)
+    monkeypatch.setattr(compat, "CompatManagerMDP2Env", manager)
+    monkeypatch.setattr(native, "NativeManagerMDP2Env", compiled)
     cfg = SimpleNamespace()
     assert make_mdp_env(manager_task, cfg, "mdp2") is compiled.return_value
     message = capsys.readouterr().out
@@ -84,7 +84,7 @@ def test_native_selection_and_errors(manager_task, monkeypatch, capsys):
 )
 def test_fallback_before_scene_creation(manager_task, monkeypatch, capsys, setting):
     manager = Mock()
-    monkeypatch.setattr(compat, "ManagerTaskMDP2Env", manager)
+    monkeypatch.setattr(compat, "CompatManagerMDP2Env", manager)
     cfg = SimpleNamespace(commands={}, rewards={}, observations={})
     if setting == "env.rewards.custom_reward":
         cfg.rewards["custom_reward"] = RewardTermCfg(func=lambda env: env.reward_buf, weight=1.0)
@@ -117,10 +117,24 @@ def test_fallback_before_scene_creation(manager_task, monkeypatch, capsys, setti
 def test_default_tasks_pass_native_preflight(task, monkeypatch):
     import locolab.tasks  # noqa: F401
 
+    def init_without_scene(self, cfg):
+        self.sim = Mock()
+        self.sim.backend_manager.backend.device.is_cuda = False
+
     cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=[])
-    monkeypatch.setattr(base.ManagerTermsEnv, "__init__", lambda self, cfg: None)
+    monkeypatch.setattr(base.ManagerMDP2Env, "__init__", init_without_scene)
     result = make_mdp_env(task, apply_mdp_backend(cfg, "mdp2"), "mdp2")
-    assert isinstance(result, native.NativeManagerTaskEnv)
+    assert isinstance(result, native.NativeManagerMDP2Env)
+
+
+def test_go2w_mjwarp_constraint_capacity():
+    import locolab.tasks  # noqa: F401
+
+    overrides = ["physics=newton_mjwarp"]
+    flat, _ = resolve_task_config("Velocity-Flat-Go2W", "z_rl_cfg_entry_point", overrides=overrides)
+    rough, _ = resolve_task_config("Velocity-Rough-Go2W", "z_rl_cfg_entry_point", overrides=overrides)
+    assert flat.sim.physics.solver_cfg.njmax == 160
+    assert rough.sim.physics.solver_cfg.njmax == 256
 
 
 def test_go2_flat_steel_bvh_default_and_override():
@@ -152,7 +166,7 @@ def test_steel_contact_capacity_uses_runtime_world_count(task, monkeypatch):
 
     cfg, _ = resolve_task_config(task, "z_rl_cfg_entry_point", overrides=["physics=newton_steel"])
     cfg.scene.num_envs = 128
-    monkeypatch.setattr(native, "NativeManagerTaskEnv", Mock())
+    monkeypatch.setattr(native, "NativeManagerMDP2Env", Mock())
     make_mdp_env(task, cfg, "mdp2")
     physics = cfg.sim.physics
     assert physics.collision_cfg.rigid_contact_max == 128 * physics.solver_cfg.articulation_constraint_max
@@ -179,7 +193,7 @@ def test_velocity_steel_block_size(task, robots, width, expected, monkeypatch):
     backend.device.is_cuda, backend.device.sm_count = True, 128
     backend.model.articulation_count = robots
     backend.solver._serial_kernel_block_dim = width
-    monkeypatch.setattr(native, "NativeManagerTaskEnv", Mock(return_value=env))
+    monkeypatch.setattr(native, "NativeManagerMDP2Env", Mock(return_value=env))
     make_mdp_env(task, cfg, "mdp2")
     assert backend.solver._serial_kernel_block_dim == expected
     if task == "Velocity-Flat-Go2W":

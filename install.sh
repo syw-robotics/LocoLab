@@ -62,7 +62,7 @@ uv pip install --python "$VIRTUAL_ENV/bin/python" \
     -e "$2" \
     -e "$repo_root/source/locolab"
 
-# Prepare LocoLab's private Newton copy from the locked installation.
+# Prepare LocoLab's private Newton and MJWarp copies from the locked installation.
 "$VIRTUAL_ENV/bin/python" "$repo_root/scripts/tools/patch_newton.py"
 
 # Build the Viser frontend fixes once, outside the simulation runtime.

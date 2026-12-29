@@ -66,10 +66,13 @@ class NativeMDP2VecEnv(VecEnv):
         if not self._split:
             return None
 
-        if getattr(self.cfg, "patr", False):
-            from ..mdp.patr import patr_logs
-
-            tags, values = patr_logs(self._groups["walk"])
+        curricula = []
+        for name, group in self._groups.items():
+            for use, cache in group.state.caches.items():
+                if "curriculum_logs" in cache:
+                    tags, values = cache["curriculum_logs"]
+                    prefix = f"{name}/Curriculum/{use.removeprefix('events.')}"
+                    curricula.append(([f"{prefix}/{tag}" for tag in tags], values))
 
         def read_logs():
             logs = {
@@ -77,8 +80,8 @@ class NativeMDP2VecEnv(VecEnv):
                 for name, group in self._groups.items()
                 for key, value in group.read_logs().items()
             }
-            if getattr(self.cfg, "patr", False):
-                logs.update((f"walk/{tag}", value) for tag, value in zip(tags, values.clone()))
+            for tags, values in curricula:
+                logs.update(zip(tags, values.clone()))
             return logs
 
         return read_logs

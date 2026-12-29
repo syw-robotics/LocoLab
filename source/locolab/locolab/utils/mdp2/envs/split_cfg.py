@@ -20,7 +20,17 @@ class _GroupCfg(MDP2RLEnvCfg):
 
 
 def create_split_env(cfg):
-    intervals = cfg.group_decimation
+    worlds = cfg.task.worlds
+    if worlds is not None and not isinstance(worlds, dict):
+        raise ValueError('Use a quoted mapping such as \'env.task.worlds={"walk":6,"stand":2}\'.')
+    if cfg.scene.num_envs < len(cfg.task.subtasks) or (worlds and min(worlds.values()) < 1):
+        raise ValueError("Every MDP2 split group needs at least one environment.")
+    if cfg.sim.visualizer_cfgs or cfg.video_recorders:
+        raise ValueError("MDP2SplitEnv training is headless. Use play.py for visualization or video.")
+
+    intervals = getattr(cfg, "group_decimation", None)
+    if not intervals:
+        return MDP2SplitEnv(cfg=cfg)
     if not isinstance(intervals, dict) or intervals.keys() - cfg.task.subtasks.keys():
         raise ValueError(f"group_decimation must map group names from {list(cfg.task.subtasks)} to physics steps.")
     if any(type(steps) is not int or steps < 1 for steps in intervals.values()):

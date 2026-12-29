@@ -2,6 +2,7 @@
 
 import copy
 import functools
+from typing import NamedTuple
 
 import torch
 import warp as wp
@@ -14,17 +15,9 @@ from isaaclab.managers import ObservationManager
 from isaaclab.utils.noise import UniformNoiseCfg, uniform_noise
 from isaaclab.utils.warp import ProxyArray
 
-from locolab.tasks.manager_based.locomotion.tracking.mdp import observations as tracking
-from locolab.tasks.manager_based.locomotion.velocity.mdp import observations as velocity
-from locolab.tasks.manager_based.locomotion.velocity.mdp.commands.flat_patch_velocity_command import (
-    FlatPatchVelocityCommand,
-)
-from locolab.tasks.manager_based.locomotion.velocity.mdp.commands.velocity_command import UniformVelocityCommand
-from locolab.utils.terrains.ceiling import clearance
-
 from ..backend import UnsupportedNativeTerm
-from ..conversion import _ids, bind_observation, has_implementation
-from .commands.motion import WarpMotionCommand
+from ..conversion import _ids, _term_key, bind_observation, has_implementation
+from ..registry import _VELOCITY_COMMANDS
 
 
 @wp.func
@@ -33,206 +26,102 @@ def _joint(world: int, col: int, values: wp.array2d(dtype=float), joint_ids: wp.
 
 
 @wp.func
-def _biased(
-    world: int,
-    col: int,
-    joint_pos: wp.array2d(dtype=float),
-    default_joint_pos: wp.array2d(dtype=float),
-    bias: wp.array2d(dtype=float),
-    joint_ids: wp.array(dtype=int),
-):
-    j = joint_ids[col]
-    return (joint_pos[world, j] + bias[world, j]) - default_joint_pos[world, j]
-
-
-@wp.func
 def _value(world: int, col: int, values: wp.array2d(dtype=float)):
     return values[world, col]
 
 
-@wp.func
-def _feet(world: int, col: int, forces: wp.array2d(dtype=wp.vec3), ids: wp.array(dtype=int), flag: bool):
-    if flag:
-        f = forces[world, ids[col]]
-        return wp.where(wp.max(f[0], wp.max(f[1], f[2])) > 1.0, 0.5, -0.5)
-    return forces[world, ids[col // 3]][col % 3]
+def _vector(kernel, width, *, inputs=None, **params):
+    return mdp2.Observation(mdp2.Term(warp=kernel, shape=("worlds", width)), inputs=inputs or {}, params=params)
 
 
-@wp.func
-def _relative(
-    world: int,
-    col: int,
-    pose: wp.array2d(dtype=wp.transform),
-    frames: wp.array(dtype=wp.int64),
-    positions: wp.array2d(dtype=wp.vec3),
-    rotations: wp.array2d(dtype=wp.quat),
-    origins: wp.array(dtype=wp.vec3),
-    bodies: wp.array(dtype=wp.int64),
-    anchor: int,
-    ref_anchor: int,
-    reference: bool,
-    orientation: bool,
-):
-    base = pose[world, anchor]
-    f = frames[world]
-    if orientation:
-        q = wp.quat_identity()
-        if reference:
-            q = rotations[f, ref_anchor]
-        else:
-            q = wp.transform_get_rotation(pose[world, bodies[col // 6]])
-        mat = wp.quat_to_matrix(wp.quat_inverse(wp.transform_get_rotation(base)) * q)
-        return mat[(col % 6) // 2, col % 2]
-    p = wp.vec3()
-    if reference:
-        p = positions[f, ref_anchor] + origins[world]
+def _bind_joint(env, cfg, _shape):
+    asset = cfg.params.get("asset_cfg")
+    robot = mdp2.Entity(asset.name if asset else "robot")
+    ids = _ids(env.scene[robot.name], asset, "joint", env.device)
+    field = "applied_effort" if cfg.func is mdp.joint_effort else cfg.func.__name__
+    return _vector(_joint, len(ids), inputs={"values": getattr(robot, field)}, joint_ids=ids)
+
+
+def _bind_action(env, cfg, _shape):
+    key = cfg.params.get("action_name")
+    if env.native_execution and key is None:
+        return mdp2.Observation(native.last_action, inputs={"actions": mdp2.last_action})
+    act = env.action_manager.get_term(key).raw_actions if key is not None else env.action_manager.action
+    return _vector(_value, act.shape[1], values=wp.from_torch(act))
+
+
+def _bind_command(env, cfg, _shape):
+    name = cfg.params.get("command_name")
+    if name is None:
+        return None
+    if env.native_execution:
+        return mdp2.Observation(native.generated_commands, inputs={"command": getattr(mdp2.commands, name)})
+    cmd = env.command_manager.get_term(name)
+    if hasattr(cmd, "mdp2_command_observation"):
+        return cmd.mdp2_command_observation()
+    if any(getattr(type(cmd), "command", None) is cls.command for cls in _VELOCITY_COMMANDS):
+        buffer = cmd.vel_command_b
     else:
-        p = wp.transform_get_translation(pose[world, bodies[col // 3]])
-    return wp.quat_rotate_inv(wp.transform_get_rotation(base), p - wp.transform_get_translation(base))[col % 3]
+        buffer = getattr(cmd, "mdp2_command_buffer", None)
+        if buffer is None:
+            return None
+    return _vector(_value, buffer.shape[1], values=wp.from_torch(buffer))
 
 
-@wp.func
-def _phase(world: int, col: int, length: wp.array(dtype=wp.int32), dt: float, period: float):
-    angle = (float(length[world]) * dt % period) / period * 2.0 * wp.pi
-    return wp.where(col == 0, wp.sin(angle), wp.cos(angle))
+def _bind_height(_env, cfg, _shape):
+    scanner = mdp2.Entity(cfg.params["sensor_cfg"].name)
+    return mdp2.Observation(
+        native.height_scan,
+        inputs={"pos_w": scanner.pos_w, "ray_hits_w": scanner.ray_hits_w},
+        params={"offset": cfg.params.get("offset", 0.5)},
+    )
+
+
+# Task packages extend these tables before preflight and construction.
+_SCAN_TERMS = [mdp.height_scan]
+_BINDERS = {
+    mdp.joint_effort: _bind_joint,
+    mdp.last_action: _bind_action,
+    mdp.generated_commands: _bind_command,
+    mdp.height_scan: _bind_height,
+}
 
 
 def has_native_observation(func):
-    # These bindings need scene data beyond the generic @warp_for inputs.
-    return has_implementation(
-        func,
-        (
-            mdp.joint_effort,
-            velocity.joint_acc,
-            velocity.joint_pos_rel_biased,
-            mdp.last_action,
-            mdp.generated_commands,
-            tracking.motion_anchor_pos_b,
-            tracking.motion_anchor_ori_b,
-            tracking.robot_body_pos_b,
-            tracking.robot_body_ori_b,
-            mdp.height_scan,
-            velocity.ceiling_clearance,
-            velocity.gait_phase,
-            velocity.feet_contact_flag,
-            velocity.feet_contact_forces,
-        ),
-    )
+    return has_implementation(func, _BINDERS)
 
 
-def _observation(env, cfg, sample_shape):
-    fn, p = cfg.func, cfg.params
-    asset = p.get("asset_cfg")
-    robot = mdp2.Entity(asset.name if asset else "robot")
-    inputs, params = {}, {}
-    if fn in (mdp.joint_effort, velocity.joint_acc) or type(fn) is velocity.joint_pos_rel_biased:
-        ids = _ids(env.scene[robot.name], asset, "joint", env.device)
-        params["joint_ids"] = ids
-        width = len(ids)
-        if type(fn) is velocity.joint_pos_rel_biased:
-            kernel = _biased
-            params["bias"] = wp.from_torch(fn._bias)
-            inputs.update(joint_pos=robot.joint_pos, default_joint_pos=robot.default_joint_pos)
-        else:
-            kernel = _joint
-            inputs["values"] = getattr(robot, "applied_effort" if fn is mdp.joint_effort else fn.__name__)
-    elif fn is mdp.last_action:
-        key = p.get("action_name")
-        if env.native_task and key is None:
-            return mdp2.Observation(native.last_action, inputs={"actions": mdp2.last_action})
-        act = env.action_manager.get_term(key).raw_actions if key is not None else env.action_manager.action
-        kernel, width = _value, act.shape[1]
-        params["values"] = wp.from_torch(act)
-    elif fn is mdp.generated_commands and p.get("command_name") is not None:
-        if env.native_task:
-            return mdp2.Observation(
-                native.generated_commands, inputs={"command": getattr(mdp2.commands, p["command_name"])}
-            )
-        cmd = env.command_manager.get_term(p["command_name"])
-        if isinstance(cmd, WarpMotionCommand):
-            return mdp2.Observation(mdp2.Term(warp=cmd.gather, shape=("worlds", cmd.command_dim)))
-        if getattr(type(cmd), "command", None) in (UniformVelocityCommand.command, FlatPatchVelocityCommand.command):
-            buffer = cmd.vel_command_b
-        else:
-            buffer = getattr(cmd, "mdp2_command_buffer", None)
-            if buffer is None:
-                return None
-        kernel, width = _value, buffer.shape[1]
-        params["values"] = wp.from_torch(buffer)
-    elif fn in (
-        tracking.motion_anchor_pos_b,
-        tracking.motion_anchor_ori_b,
-        tracking.robot_body_pos_b,
-        tracking.robot_body_ori_b,
-    ):
-        cmd = env.command_manager.get_term(p["command_name"])
-        if not isinstance(cmd, WarpMotionCommand):
-            return None
-        reference = fn in (tracking.motion_anchor_pos_b, tracking.motion_anchor_ori_b)
-        orientation = fn in (tracking.motion_anchor_ori_b, tracking.robot_body_ori_b)
-        kernel, width = _relative, (6 if orientation else 3) * (1 if reference else cmd.num_bodies)
-        inputs.update(pose=mdp2.Entity(cmd.cfg.asset_name).body_link_pose_w, origins=mdp2.Entity("scene").env_origins)
-        params.update(
-            frames=cmd._frames_wp,
-            positions=wp.from_torch(cmd.motion.body_pos_w, dtype=wp.vec3),
-            rotations=wp.from_torch(cmd.motion.body_quat_w, dtype=wp.quat),
-            bodies=wp.from_torch(cmd.body_ids),
-            anchor=cmd.robot_anchor_body_index,
-            ref_anchor=cmd.motion_anchor_body_index,
-            reference=reference,
-            orientation=orientation,
-        )
-    elif fn is velocity.gait_phase:
-        kernel, width = _phase, 2
-        if env.native_task:
-            inputs["length"] = mdp2.episode_length
-        else:
-            params["length"] = wp.from_torch(env.episode_length_buf)
-        params.update(dt=env.step_dt, period=p["period"])
-    elif fn is mdp.height_scan:
-        scanner = mdp2.Entity(p["sensor_cfg"].name)
-        return mdp2.Observation(
-            native.height_scan,
-            inputs={"pos_w": scanner.pos_w, "ray_hits_w": scanner.ray_hits_w},
-            params={"offset": p.get("offset", 0.5)},
-        )
-    elif fn is velocity.ceiling_clearance:
-        kernel, width = clearance, sample_shape[0]
-        inputs["ray_hits_w"] = mdp2.Entity(p["sensor_cfg"].name).ray_hits_w
-        grid = getattr(env.scene.terrain, "ceiling_map", None)
-        heights, x0, y0 = grid if grid is not None else (wp.empty((0, 0), dtype=float, device=env.device), 0, 0)
-        params.update(heights=heights, x0=x0, y0=y0, max_clearance=p.get("max_clearance", 2.0))
-    elif fn in (velocity.feet_contact_flag, velocity.feet_contact_forces):
-        sensor = p["sensor_cfg"]
-        ids = _ids(env.scene[sensor.name], sensor, "body", env.device)
-        flag = fn is velocity.feet_contact_flag
-        kernel, width = _feet, len(ids) * (1 if flag else 3)
-        inputs["forces"] = mdp2.Entity(sensor.name).net_forces_w
-        params.update(ids=ids, flag=flag)
-    else:
-        return bind_observation(env, cfg, sample_shape)
-    return mdp2.Observation(mdp2.Term(warp=kernel, shape=("worlds", width)), inputs=inputs, params=params)
-
-
-def _simple(cfg):
+def _postprocessing_issue(cfg, first):
+    if cfg.tensor_processors:
+        return "tensor processors"
+    if cfg.delay_max_lag:
+        return "observation delay"
+    if cfg.scale is not None and cfg.scale.numel() != 1:
+        return "non-scalar scaling"
+    if cfg.history_length != first.history_length:
+        return "different history lengths within the group"
+    if cfg.history_length and (not cfg.flatten_history_dim or cfg.history_newest_first != first.history_newest_first):
+        return "unflattened or inconsistent history layout"
     noise = cfg.noise
-    return (
-        not cfg.tensor_processors
-        and not cfg.delay_max_lag
-        and (cfg.scale is None or cfg.scale.numel() == 1)
-        and (
-            noise is None
-            or (
-                type(noise) is UniformNoiseCfg
-                and noise.func in (uniform_noise, f"{uniform_noise.__module__}:{uniform_noise.__name__}")
-                and noise.operation == "add"
-                and all(
-                    isinstance(v, (float, int)) or isinstance(v, torch.Tensor) and v.numel() == 1
-                    for v in (noise.n_min, noise.n_max)
-                )
-            )
+    if noise is not None and not (
+        type(noise) is UniformNoiseCfg
+        and noise.func in (uniform_noise, f"{uniform_noise.__module__}:{uniform_noise.__name__}")
+        and noise.operation == "add"
+        and all(
+            isinstance(v, (float, int)) or isinstance(v, torch.Tensor) and v.numel() == 1
+            for v in (noise.n_min, noise.n_max)
         )
-    )
+    ):
+        return "noise other than scalar additive uniform noise"
+    return None
+
+
+class WarpObservationGroup(NamedTuple):
+    mdp: mdp2.MDP
+    state: mdp2.MDPState
+    transition: mdp2.Transition
+    runs: tuple
+    direct: bool
 
 
 class WarpObservationManager(ObservationManager):
@@ -248,96 +137,107 @@ class WarpObservationManager(ObservationManager):
         for group, names in self.active_terms.items():
             if group in getattr(env, "deferred_observation_groups", ()):
                 continue
-            configs = self._group_obs_term_cfgs[group]
-            shapes = self._group_obs_term_sample_shape[group]
-            uses = {
-                name: use
-                for name, cfg, shape in zip(names, configs, shapes)
-                if (use := _observation(env, cfg, shape[1:])) is not None
-            }
-            self.warp_terms[group] = tuple(uses)
-            self._ray_sensors[group] = tuple(
-                {
-                    env.scene[c.params["sensor_cfg"].name]
-                    for c in configs
-                    if c.func in (mdp.height_scan, velocity.ceiling_clearance)
-                }
-            )
-            if not uses and not env.native_task:
-                continue
-            direct = (
-                len(uses) == len(names) and self._group_obs_concatenate[group] and all(_simple(cfg) for cfg in configs)
-            )
-            history = configs[0].history_length
-            newest_first = configs[0].history_newest_first
-            direct = direct and all(
-                cfg.history_length == history
-                and (not history or cfg.flatten_history_dim and cfg.history_newest_first == newest_first)
-                for cfg in configs
-            )
-            mask = env._all_envs
-            if direct and history and not env.native_task:
-                mask = ProxyArray(wp.ones(env.num_envs, dtype=wp.bool, device=env.device))
-                self._history_resets[group] = (mask, None)
-            if direct:
-                for name, cfg in zip(names, configs):
-                    uses[name].history_length = history
-                    uses[name].clip = cfg.clip
-                    uses[name].scale = float(cfg.scale) if cfg.scale is not None else None
-                    if cfg.noise is not None:
-                        uses[name].noise = mdp2.UniformNoise(float(cfg.noise.n_min), float(cfg.noise.n_max))
-            observations = mdp2.ObservationGroup(
-                uses,
-                concatenate=direct,
-                history_by_step=direct and self._group_obs_time_major[group],
-                history_newest_first=newest_first,
-            )
-            if env.native_task:
-                if not direct:
-                    missing = [name for name in names if name not in uses]
-                    detail = f"terms {missing}" if missing else "observation postprocessing"
-                    raise UnsupportedNativeTerm(f"env.observations.{group} requires the manager for {detail}.")
-                self.native_groups[group] = observations
-                continue
-            builder = mdp2.MDPBuilder(env.scene_data.schema)
-            builder.add_task(mdp2.TaskCfg(observations={group: observations}))
-            compiled = builder.finalize(device=env.device, backend=mdp2.Backend.WARP)
-            state = compiled.state(env.scene_data, seed=env._seed)
-            transition = compiled.transition()
-            buffers = transition.observations
-            if not direct:
-                for i, name in enumerate(names):
-                    if name not in uses:
-                        continue
-                    value = buffers[group + "/" + name].torch
-                    original = configs[i].func
+            self._build_group(env, group, names)
 
-                    @functools.wraps(original)
-                    def read(env, _value=value, group_name=group, _original=original, **params):
-                        if params.get("inspect"):
-                            return _original(env, **params)
-                        return _value.clone() if not self._group_obs_concatenate[group_name] else _value
+    def _build_group(self, env, group, names):
+        """Native groups join the main task. Compat groups compile separately for manager callbacks."""
+        configs = self._group_obs_term_cfgs[group]
+        shapes = self._group_obs_term_sample_shape[group]
+        # Direct output requires a complete, concatenated group with a common history layout.
+        direct = self._group_obs_concatenate[group]
+        if env.native_execution and not direct:
+            raise UnsupportedNativeTerm(f"env.observations.{group} requires concatenated observations.")
+        uses = {}
+        for name, cfg, shape in zip(names, configs, shapes):
+            key = _term_key(cfg)
+            bind = _BINDERS.get(key)
+            path = f"env.observations.{group}.{name}"
+            use = bind(env, cfg, shape[1:]) if bind else bind_observation(env, cfg, shape[1:], path)
+            if use is None:
+                if env.native_execution:
+                    reason = "missing command_name" if bind is _bind_command else "requires WarpMotionCommand"
+                    raise UnsupportedNativeTerm(f"{path} ({key.__name__}): {reason}.")
+                direct = False
+                continue
+            uses[name] = use
+            if direct and (issue := _postprocessing_issue(cfg, configs[0])):
+                if env.native_execution:
+                    raise UnsupportedNativeTerm(f"{path} ({key.__name__}) requires the manager for {issue}.")
+                direct = False
+        self.warp_terms[group] = tuple(uses)
+        self._ray_sensors[group] = tuple(
+            {env.scene[c.params["sensor_cfg"].name] for c in configs if c.func in _SCAN_TERMS}
+        )
+        if not uses and not env.native_execution:
+            return
 
-                    # The manager may modify its config; deployment reads the original function.
-                    configs[i] = copy.copy(configs[i])
-                    configs[i].func = read
-                    self._term_output_specs.pop((group, name), None)
-            # evaluate advances MDP2's random streams and history clock. observe writes the actual samples.
-            if env.cfg.capture:
-                captured = mdp2.CapturedMDP(compiled, state, transition, env.actions, mask)
-                evaluate, observe = captured.evaluate, captured.observe
-            else:
-                evaluate = functools.partial(mdp2.evaluate, compiled, state, transition)
-                observe = functools.partial(mdp2.observe, compiled, state, buffers, mask)
-            runs = (evaluate, observe) if compiled.streams or group in self._history_resets else (observe,)
-            self._warp_groups[group] = (compiled, state, transition, runs, direct)
+        if direct:
+            for name, cfg in zip(names, configs):
+                uses[name].history_length = cfg.history_length
+                uses[name].clip = cfg.clip
+                uses[name].scale = float(cfg.scale) if cfg.scale is not None else None
+                if cfg.noise is not None:
+                    uses[name].noise = mdp2.UniformNoise(float(cfg.noise.n_min), float(cfg.noise.n_max))
+        observations = mdp2.ObservationGroup(
+            uses,
+            concatenate=direct,
+            history_by_step=direct and self._group_obs_time_major[group],
+            history_newest_first=configs[0].history_newest_first,
+        )
+        if env.native_execution:
+            self.native_groups[group] = observations
+        else:
+            self._compile_compat_group(env, group, observations)
+
+    def _compile_compat_group(self, env, group, observations):
+        names = self.active_terms[group]
+        configs = self._group_obs_term_cfgs[group]
+        uses = observations.terms
+        direct = observations.concatenate
+        mask = env._all_envs
+        if direct and configs[0].history_length:
+            mask = ProxyArray(wp.ones(env.num_envs, dtype=wp.bool, device=env.device))
+            self._history_resets[group] = (mask, None)
+
+        builder = mdp2.MDPBuilder(env.scene_data.schema)
+        builder.add_task(mdp2.TaskCfg(observations={group: observations}))
+        compiled = builder.finalize(device=env.device, backend=mdp2.Backend.WARP)
+        state = compiled.state(env.scene_data, seed=env._seed)
+        transition = compiled.transition()
+        buffers = transition.observations
+        if not direct:
+            for i, name in enumerate(names):
+                if name not in uses:
+                    continue
+                value = buffers[group + "/" + name].torch
+                original = configs[i].func
+
+                @functools.wraps(original)
+                def read(env, _value=value, group_name=group, _original=original, **params):
+                    if params.get("inspect"):
+                        return _original(env, **params)
+                    return _value.clone() if not self._group_obs_concatenate[group_name] else _value
+
+                # The manager may modify its config; deployment reads the original function.
+                configs[i] = copy.copy(configs[i])
+                configs[i].func = read
+                self._term_output_specs.pop((group, name), None)
+        # evaluate advances MDP2's random streams and history clock. observe writes the actual samples.
+        if env.cfg.capture:
+            captured = mdp2.CapturedMDP(compiled, state, transition, env.actions, mask)
+            evaluate, observe = captured.evaluate, captured.observe
+        else:
+            evaluate = functools.partial(mdp2.evaluate, compiled, state, transition)
+            observe = functools.partial(mdp2.observe, compiled, state, buffers, mask)
+        runs = (evaluate, observe) if compiled.streams or group in self._history_resets else (observe,)
+        self._warp_groups[group] = WarpObservationGroup(compiled, state, transition, runs, direct)
 
     def compute_group(self, group_name, update_history=False):
         if group_name in self.native_groups:
             # The environment already wrote this step's noise and history into its observation buffer.
             return self._env.obs_buf[group_name].clone()
-        if group_name in self._warp_groups:
-            _, _, transition, runs, direct = self._warp_groups[group_name]
+        group = self._warp_groups.get(group_name)
+        if group is not None:
             mask, history = self._history_resets.get(group_name, (None, None))
             if mask is not None and not update_history:
                 # Before the first append, the manager primes a temporary history from the current state.
@@ -347,14 +247,14 @@ class WarpObservationManager(ObservationManager):
             # A reset invalidates the ray caster after the last physics update.
             for sensor in self._ray_sensors[group_name]:
                 _ = sensor.data
-            for run in runs:
+            for run in group.runs:
                 run()
             if mask is not None:
                 mask.warp.zero_()
                 if history is None:
-                    self._history_resets[group_name] = (mask, transition.observations[group_name].torch)
-            if direct:
-                return transition.observations[group_name].torch.clone()
+                    self._history_resets[group_name] = (mask, group.transition.observations[group_name].torch)
+            if group.direct:
+                return group.transition.observations[group_name].torch.clone()
         return super().compute_group(group_name, update_history)
 
     def reset(self, env_ids=None):
@@ -366,6 +266,7 @@ class WarpObservationManager(ObservationManager):
         return super().reset(env_ids)
 
     def reseed(self, seed):
-        for compiled, state, _, _, _ in self._warp_groups.values():
-            if compiled.streams:
-                state.rng.torch.copy_(rng.streams(seed, compiled.streams, compiled.num_worlds, compiled.device))
+        for group in self._warp_groups.values():
+            mdp = group.mdp
+            if mdp.streams:
+                group.state.rng.torch.copy_(rng.streams(seed, mdp.streams, mdp.num_worlds, mdp.device))

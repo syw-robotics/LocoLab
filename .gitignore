@@ -70,6 +70,7 @@ tests/*
 
 **/docs/*
 !/docs/accelerate_training.md
+!/docs/nabla_po.md
 scripts/evaluation/
 scripts/validation/
 

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 import warp as wp
-from locolab.utils.mdp2.envs.volume_points import ControlStepVolumePoints
+from locolab.utils.mdp2.sensors.volume_points import ControlStepVolumePoints
 from locolab.utils.terrains.virtual_obstacle import GreedyconcatEdgeCylinderCfg
 from locolab.utils.warp.cylinder import CylinderSpatialGrid
 

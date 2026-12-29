@@ -93,10 +93,13 @@ def terrain_levels(
 class terrain_levels_patr(ManagerTermBase):
     """Reallocate robots at episode reset using ViSiR-Parkour PATR (arXiv:2611.39105).
 
-    Rows are difficulty levels and columns are terrain instances. As in ``terrain_levels``,
-    progress is planar displacement from the terrain origin for omnidirectional commands.
-    Decayed counts are measured per tile, with ``stats_decay`` retention per episode time limit.
-    Tiles below ``min_episodes`` are excluded from the level mean. Unobserved levels score zero.
+    Each environment keeps its initial terrain column as its primary assignment.
+    Only episodes on that type change its saved level. The log ``home/<type>`` averages
+    these levels across all environments with that primary type, even while reassigned.
+
+    A primary score of at least ``s_cut`` allows temporary reassignment to a weaker type
+    with probability at most ``1 - alpha``. Promote above ``d_up`` (default half a tile)
+    and demote below ``rho_down`` times the commanded distance if promotion failed.
     """
 
     def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRLEnv):
@@ -107,23 +110,25 @@ class terrain_levels_patr(ManagerTermBase):
         if generator is None or not generator.curriculum or tile_types is None:
             raise ValueError("PATR requires a curriculum terrain generator with terrain origins enabled.")
 
-        self._num_levels, self._num_columns = tile_types.shape
-        type_ids, self._column_types, self._columns_per_type = tile_types[0].unique(
+        # Rows are difficulty levels. Columns are terrain instances grouped by type.
+        type_ids, self._type_by_column, self._column_counts = tile_types[0].unique(
             return_inverse=True, return_counts=True
         )
-        names = tuple(generator.sub_terrains)
-        self._type_names = [names[index] for index in type_ids.tolist()]
-        self._columns_by_type = self._column_types.argsort()
-        self._type_column_starts = self._columns_per_type.cumsum(0) - self._columns_per_type
+        terrain_names = tuple(generator.sub_terrains)
+        self._type_names = [terrain_names[i] for i in type_ids.tolist()]
+        self._columns_by_type = self._type_by_column.argsort()
+        self._column_starts = self._column_counts.cumsum(0) - self._column_counts
 
-        self._home_columns = self._terrain.terrain_types.clone()
-        self._home_types = self._column_types[self._home_columns]
-        self._home_levels = torch.zeros_like(self._home_columns)
-        self._home_counts = torch.bincount(self._home_types, minlength=len(self._type_names)).clamp_min(1)
-        self._home_level_sums = torch.zeros_like(self._home_counts, dtype=torch.float)
+        # TerrainImporter.terrain_types stores the current column index for each environment.
+        self._primary_columns = self._terrain.terrain_types.clone()
+        self._primary_types = self._type_by_column[self._primary_columns]
+        self._primary_levels = torch.zeros_like(self._primary_columns)
+        self._primary_env_counts = torch.bincount(self._primary_types, minlength=len(self._type_names)).clamp_min(1)
+        self._primary_level_sums = torch.zeros_like(self._primary_env_counts, dtype=torch.float)
+
         self._episodes = torch.zeros_like(tile_types, dtype=torch.float)
         self._successes = torch.zeros_like(self._episodes)
-        self._last_step = env.common_step_counter
+        self._last_score_step = env.common_step_counter
 
     def __call__(
         self,
@@ -140,64 +145,96 @@ class terrain_levels_patr(ManagerTermBase):
     ) -> torch.Tensor | dict[str, torch.Tensor]:
         terrain = self._terrain
         distance, commanded_distance = _terrain_episode_distances(env, env_ids, asset_cfg)
-        if d_up is None:
-            d_up = terrain.cfg.terrain_generator.size[0] / 2
-        success = distance > d_up
-        completed = env.reset_buf[env_ids] & (env.episode_length_buf[env_ids] > 0)
+        promotion_distance = terrain.cfg.terrain_generator.size[0] / 2 if d_up is None else d_up
+        episode_done = env.reset_buf[env_ids] & (env.episode_length_buf[env_ids] > 0)
+        success = episode_done & (distance > promotion_distance)
 
-        columns = terrain.terrain_types[env_ids]
-        tiles = terrain.terrain_levels[env_ids] * self._num_columns + columns
-        # Keep successful traversals even if the command was resampled to standing before reset.
-        traversal = completed & ((commanded_distance > 0) | success)
-        decay = stats_decay ** ((env.common_step_counter - self._last_step) / env.max_episode_length)
-        self._last_step = env.common_step_counter
-        self._episodes.mul_(decay).view(-1).index_add_(0, tiles, traversal.float())
-        self._successes.mul_(decay).view(-1).index_add_(0, tiles, (traversal & success).float())
-        sampled = self._episodes >= min_episodes
-        tile_rates = (self._successes / self._episodes.clamp_min(min_episodes)) * sampled
-        tile_counts = self._episodes.new_zeros((self._num_levels, len(self._type_names)))
-        tile_counts.index_add_(1, self._column_types, sampled.float())
-        level_rates = torch.zeros_like(tile_counts).index_add_(1, self._column_types, tile_rates)
-        scores = (level_rates / tile_counts.clamp_min(1)).mean(dim=0)
-        priorities = (s_cut - scores).clamp_min(0)
+        # Ignore standing episodes unless the robot already crossed the tile.
+        current_columns = terrain.terrain_types[env_ids]
+        tile_ids = terrain.terrain_levels[env_ids] * self._episodes.shape[1] + current_columns
+        attempted = success | (episode_done & (commanded_distance > 0))
+        type_scores = self._update_type_scores(tile_ids, attempted, success, stats_decay, min_episodes)
 
-        home_types = self._home_types[env_ids]
-        home_levels = self._home_levels[env_ids]
-        at_home = completed & (self._column_types[columns] == home_types)
-        move_down = (distance < rho_down * commanded_distance) & ~success
-        levels = (home_levels + (at_home & success).long() - (at_home & move_down).long()).clamp_min(0)
-        levels = torch.where(levels == self._num_levels, torch.randint_like(levels, self._num_levels), levels)
-        self._home_levels[env_ids] = levels
-        self._home_level_sums.index_add_(0, home_types, (levels - home_levels).float())
-        mean_home_levels = self._home_level_sums / self._home_counts
-
-        probability = (1 - alpha) * (priorities.sum() / s_cut).clamp_max(1)
-        reallocate = completed & (scores[home_types] >= s_cut) & (torch.rand_like(distance) < probability)
-        # Eligible home types have zero priority, so the same destination distribution serves all donors.
-        cdf = priorities.square().cumsum(0)
-        destinations = torch.searchsorted(cdf, torch.rand_like(distance) * cdf[-1], right=True)
-        destinations = destinations.clamp_max(len(self._type_names) - 1)
-        offsets = (torch.rand_like(distance) * self._columns_per_type[destinations]).long()
-        destination_columns = self._columns_by_type[self._type_column_starts[destinations] + offsets]
-        terrain.assign_env_origins(
-            env_ids,
-            torch.where(reallocate, mean_home_levels.round().long()[destinations], levels),
-            torch.where(reallocate, destination_columns, self._home_columns[env_ids]),
+        primary_types = self._primary_types[env_ids]
+        on_primary = self._type_by_column[current_columns] == primary_types
+        below_min_distance = episode_done & ~success & (distance < rho_down * commanded_distance)
+        primary_levels, mean_primary_levels = self._update_primary_levels(
+            env_ids, primary_types, on_primary & success, on_primary & below_min_distance
         )
 
-        current_levels = terrain.terrain_levels.float()
-        if not log_by_terrain_type:
-            return current_levels.mean()
+        # Temporary assignments use the target type's mean difficulty without overwriting primary progress.
+        reassign, target_types, target_columns = self._sample_destinations(
+            type_scores, primary_types, episode_done, s_cut, alpha
+        )
+        terrain.assign_env_origins(
+            env_ids,
+            torch.where(reassign, mean_primary_levels.round().long()[target_types], primary_levels),
+            torch.where(reassign, target_columns, self._primary_columns[env_ids]),
+        )
+        if log_by_terrain_type:
+            return self._logs(type_scores, mean_primary_levels)
+        return terrain.terrain_levels.float().mean()
 
-        current_types = self._column_types[terrain.terrain_types]
-        counts = torch.zeros_like(self._home_level_sums).index_add_(0, current_types, torch.ones_like(current_levels))
-        level_sums = torch.zeros_like(counts).index_add_(0, current_types, current_levels)
-        mean_levels = level_sums / counts.clamp_min(1)
-        logs = {"all": current_levels.mean(), "reallocated_fraction": (current_types != self._home_types).float().mean()}
+    def _update_type_scores(self, tile_ids, attempted, success, stats_decay, min_episodes):
+        """Decay counts per episode horizon. Average sampled tiles equally, then average all levels."""
+        current_step = self._env.common_step_counter
+        decay = stats_decay ** ((current_step - self._last_score_step) / self._env.max_episode_length)
+        self._last_score_step = current_step
+        self._episodes.mul_(decay).view(-1).index_add_(0, tile_ids, attempted.float())
+        self._successes.mul_(decay).view(-1).index_add_(0, tile_ids, success.float())
+
+        enough_samples = self._episodes >= min_episodes
+        tile_success_rates = self._successes / self._episodes.clamp_min(min_episodes)
+        level_scores = self._mean_by_type(
+            self._type_by_column, tile_success_rates * enough_samples, enough_samples.float()
+        )
+        return level_scores.mean(dim=0)
+
+    def _update_primary_levels(self, env_ids, primary_types, move_up, move_down):
+        previous_levels = self._primary_levels[env_ids]
+        new_levels = (previous_levels + move_up.long() - move_down.long()).clamp_min(0)
+        # Completing the hardest level restarts the robot at a random difficulty.
+        num_levels = self._episodes.shape[0]
+        new_levels = torch.where(new_levels == num_levels, torch.randint_like(new_levels, num_levels), new_levels)
+
+        # Read the delta before writing back because a slice aliases the stored levels.
+        self._primary_level_sums.index_add_(0, primary_types, (new_levels - previous_levels).float())
+        self._primary_levels[env_ids] = new_levels
+        return new_levels, self._primary_level_sums / self._primary_env_counts
+
+    def _sample_destinations(self, type_scores, primary_types, episode_done, score_threshold, alpha):
+        """Sample a type by squared score deficit, then a uniform column of that type."""
+        score_deficits = (score_threshold - type_scores).clamp_min(0)
+        reassign_prob = (1 - alpha) * (score_deficits.sum() / score_threshold).clamp_max(1)
+        primary_scores = type_scores[primary_types]
+        eligible = episode_done & (primary_scores >= score_threshold)
+        reassign = eligible & (torch.rand_like(primary_scores) < reassign_prob)
+
+        cumulative_weights = score_deficits.square().cumsum(0)
+        draw = torch.rand_like(primary_scores) * cumulative_weights[-1]
+        target_types = torch.searchsorted(cumulative_weights, draw, right=True)
+        target_types = target_types.clamp_max(len(self._type_names) - 1)  # No reassignment if all weights are zero.
+        column_offsets = (torch.rand_like(primary_scores) * self._column_counts[target_types]).long()
+        return reassign, target_types, self._columns_by_type[self._column_starts[target_types] + column_offsets]
+
+    def _mean_by_type(self, type_ids, values, counts):
+        """Group the last dimension by terrain type. Empty groups score zero."""
+        value_sums = values.new_zeros((*values.shape[:-1], len(self._type_names)))
+        sample_counts = torch.zeros_like(value_sums).index_add_(-1, type_ids, counts)
+        return value_sums.index_add_(-1, type_ids, values) / sample_counts.clamp_min(1)
+
+    def _logs(self, type_scores, mean_primary_levels):
+        current_levels = self._terrain.terrain_levels.float()
+        current_types = self._type_by_column[self._terrain.terrain_types]
+        mean_current_levels = self._mean_by_type(current_types, current_levels, torch.ones_like(current_levels))
+        logs = {
+            "all": current_levels.mean(),
+            "reallocated_fraction": (current_types != self._primary_types).float().mean(),
+        }
         for index, name in enumerate(self._type_names):
-            logs[name] = mean_levels[index]
-            logs[f"home/{name}"] = mean_home_levels[index]
-            logs[f"success_rate/{name}"] = scores[index]
+            logs[name] = mean_current_levels[index]
+            logs[f"home/{name}"] = mean_primary_levels[index]
+            logs[f"success_rate/{name}"] = type_scores[index]
         return logs
 
 

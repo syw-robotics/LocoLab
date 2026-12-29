@@ -1,6 +1,7 @@
 """Build the MDP2 task shared by both manager-based execution paths."""
 
 import copy
+import logging
 import math
 
 import torch
@@ -19,20 +20,21 @@ from isaaclab.managers import (
 from isaaclab.sensors import RayCasterCfg
 from isaaclab.utils.string import string_to_callable
 
-from locolab.tasks.manager_based.locomotion.velocity.mdp import ceiling_clearance
+from locolab.tasks.manager_based.locomotion.tracking.mdp2.commands import MotionCommand, WarpMotionCommand
 from locolab.tasks.manager_based.locomotion.velocity.mdp import terminations as velocity_dones
-
-from ..conversion import convert
-from ..mdp.actions import DelayedAction, WarpDelayedAction, joint_actions
-from ..mdp.commands.motion import MotionCommand, WarpMotionCommand
-from ..mdp.commands.velocity import (
+from locolab.tasks.manager_based.locomotion.velocity.mdp2.actions import DelayedAction, WarpDelayedAction
+from locolab.tasks.manager_based.locomotion.velocity.mdp2.commands import (
     UniformVelocityCommand,
     UniformVelocityCommandByTerrain,
     WarpTerrainVelocityCommand,
     WarpUniformVelocityCommand,
 )
-from ..mdp.events import bind_events
-from .height_scanner import ControlStepRayCaster, bind_ground_scanners
+
+from ..conversion import convert
+from ..mdp.actions import joint_actions
+from ..mdp.events import bind_compat_events
+from ..mdp.observations import _SCAN_TERMS
+from ..sensors.height_scanner import ControlStepRayCaster, bind_ground_scanners
 
 _COMMANDS = {
     MotionCommand: WarpMotionCommand,
@@ -58,7 +60,7 @@ def configure_height_scanner(cfg):
         and scan.update_period == cfg.decimation * cfg.sim.dt
         and any(
             isinstance(term, ObservationTermCfg)
-            and term.func in (mdp.height_scan, ceiling_clearance)
+            and term.func in _SCAN_TERMS
             and term.params["sensor_cfg"].name == "height_scanner"
             for _, group in _terms(cfg.observations)
             for _, term in _terms(group)
@@ -81,10 +83,10 @@ def _with_warp_terms(cfg, implementations):
     return cfg
 
 
-class ManagerTermsEnv(MDP2RLEnv):
+class ManagerMDP2Env(MDP2RLEnv):
     """Resolve manager callables, robot selections and action layouts once at scene construction."""
 
-    native_task = False
+    native_execution = False
 
     def __init__(self, cfg, **kwargs):
         runtime = copy.copy(cfg)
@@ -92,6 +94,15 @@ class ManagerTermsEnv(MDP2RLEnv):
             vars(runtime).setdefault(key, value)
         configure_height_scanner(runtime)
         super().__init__(runtime, **kwargs)
+        # The plan is known at construction. Isaac Lab captures eligible runs after warmup.
+        capture = "disabled"
+        if self._capturable:
+            capture = "full" if all(capturable for capturable, _ in self._work) else "partial"
+        logging.getLogger(__name__).info(
+            "MDP2 | manager config | %s | CUDA graph capture plan: %s",
+            "native" if self.native_execution else "compat",
+            capture,
+        )
         scanner = self.scene.sensors.get("height_scanner")
         self._control_scanner = scanner if isinstance(scanner, ControlStepRayCaster) else None
 
@@ -102,6 +113,7 @@ class ManagerTermsEnv(MDP2RLEnv):
             _ = self._control_scanner.data
 
     def _manager_task(self, previous):
+        """Build the common TaskCfg. Native adds the remaining terms, Compat keeps manager callbacks."""
         if previous is not None:
             raise NotImplementedError(
                 "Manager-authored tasks take their reward and termination terms from the env config."
@@ -112,20 +124,20 @@ class ManagerTermsEnv(MDP2RLEnv):
         if "prestartup" in self.event_manager.available_modes:
             raise ValueError("MDP2 manager tasks cannot apply prestartup USD events after the scene is built.")
         self._warp_commands = dict(_COMMANDS)
-        entries = cfg.commands if isinstance(cfg.commands, dict) else vars(cfg.commands) if cfg.commands else {}
-        for entry in entries.values():
+        for _, entry in _terms(cfg.commands):
             cls = getattr(entry, "class_type", None)
             native = getattr(cls, "mdp2_class", None)
             if native is not None:
                 self._warp_commands[cls] = string_to_callable(native) if isinstance(native, str) else native
         self.command_manager = CommandManager(_with_warp_terms(cfg.commands, self._warp_commands), self)
         self.action_manager = ActionManager(_with_warp_terms(cfg.actions, {DelayedAction: WarpDelayedAction}), self)
-        if not self.native_task:
-            self._warp_events = bind_events(self)
+        if not self.native_execution:
+            # Compat keeps manager scheduling but can still run individual events through Warp.
+            self._warp_events = bind_compat_events(self)
         self.termination_manager = TerminationManager(cfg.terminations, self)
         self.reward_manager = RewardManager(cfg.rewards, self)
 
-        actions = joint_actions(self.action_manager)
+        actions = joint_actions(self)
         self._native_actions = actions is not None
         if actions is None:
 
@@ -145,9 +157,9 @@ class ManagerTermsEnv(MDP2RLEnv):
                 if self.max_episode_length <= torch.iinfo(torch.int32).max:
                     terminations[name] = mdp2.TimeLimit(cfg.episode_length_s)
             else:
-                terminations[name] = convert(self, term, mdp2.Termination)
+                terminations[name] = convert(self, term, mdp2.Termination, f"env.terminations.{name}")
         rewards = {
-            name: convert(self, self.reward_manager.get_term_cfg(name), mdp2.Reward)
+            name: convert(self, self.reward_manager.get_term_cfg(name), mdp2.Reward, f"env.rewards.{name}")
             for name in self.reward_manager.active_terms
         }
         return mdp2.TaskCfg(actions=actions, rewards=rewards, terminations=terminations)

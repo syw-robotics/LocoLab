@@ -6,17 +6,17 @@ import torch
 from torch import nn
 from z_rl.models.dynamics import quat_apply, quat_mul, rotvec_to_quat
 
-from locolab.assets.robots.store import robot_directory
-
-G1_MJCF = robot_directory("g1", required=False) / "xml/g1_29dof_pelvis_base.xml"
-
 
 class Kinematics(nn.Module):
     def __init__(self, xml_path, joint_names, body_names):
         super().__init__()
         model = mujoco.MjModel.from_xml_path(str(xml_path))
-        if model.body(1).name != "pelvis":
-            raise ValueError("Tracking WM requires the pelvis-base G1 asset")
+        if (
+            np.count_nonzero(model.body_parentid[1:] == 0) != 1
+            or model.body_jntnum[1] != 1
+            or model.jnt_type[0] != mujoco.mjtJoint.mjJNT_FREE
+        ):
+            raise ValueError("Expected a single floating root body")
         self.parents = tuple(int(i) - 1 for i in model.body_parentid[1:])
         self.joints = []
         axes, anchors = [], []
@@ -28,7 +28,7 @@ class Kinematics(nn.Module):
                 anchors.append([0.0, 0.0, 0.0])
             else:
                 if model.body_jntnum[body] != 1 or model.jnt_type[jid] != mujoco.mjtJoint.mjJNT_HINGE:
-                    raise ValueError("Expected one hinge per G1 moving link")
+                    raise ValueError("Expected one hinge per moving link")
                 self.joints.append(joint_names.index(model.joint(jid).name))
                 axes.append(model.jnt_axis[jid].copy())
                 anchors.append(model.jnt_pos[jid].copy())

@@ -159,7 +159,11 @@ def _configure_curriculum_checkpoint(runner, env, *, resume, mdp_backend):
     infos = getattr(runner, "checkpoint_infos", {}) if resume else {}
     state = infos.pop("curriculum", None)
     native_state = infos.pop("mdp2_curriculum", None)
-    if hasattr(env, "groups") and getattr(env.cfg, "patr", False):
+    if hasattr(env, "groups"):
+        if not any(
+            field.checkpoint for group in env.groups.values() for op in group.mdp.term_ops for field in op.state.values()
+        ):
+            return
         if native_state:
             for name, group in env.groups.items():
                 if name in native_state:
@@ -170,7 +174,7 @@ def _configure_curriculum_checkpoint(runner, env, *, resume, mdp_backend):
         def snapshot():
             return {name: group.checkpoint() for name, group in env.groups.items()}
 
-    elif getattr(env, "native_task", False) and env.curriculum_manager.active_terms and not resume_field_paths(env):
+    elif getattr(env, "native_execution", False) and env.curriculum_manager.active_terms and not resume_field_paths(env):
         if native_state:
             env.restore(native_state)
             env.reset()

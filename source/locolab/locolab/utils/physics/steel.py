@@ -20,6 +20,17 @@ def size_steel_contact_buffer(cfg):
     )
 
 
+def optimize_steel(backend):
+    overlap_steel_contacts(backend)
+    # Steel uses one thread per robot here. Spread small batches across more SMs before graph capture.
+    if (
+        getattr(backend.solver, "_serial_kernel_block_dim", None) == 256
+        and backend.device.is_cuda
+        and backend.model.articulation_count <= 32 * backend.device.sm_count
+    ):
+        backend.solver._serial_kernel_block_dim = 32
+
+
 def overlap_steel_contacts(backend):
     """Run rigid collision alongside Steel's unconstrained dynamics in the captured step."""
     pipeline, solver = backend.collision_pipeline, backend.solver

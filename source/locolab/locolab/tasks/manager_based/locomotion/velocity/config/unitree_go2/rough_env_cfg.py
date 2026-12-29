@@ -116,7 +116,6 @@ class Go2RoughEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the Go2 rough environment."""
 
     seed: int = 42
-    patr: bool = False
 
     # Scene settings
     scene: Go2RoughSceneCfg = Go2RoughSceneCfg(num_envs=4096, env_spacing=2.5)
@@ -129,11 +128,6 @@ class Go2RoughEnvCfg(ManagerBasedRLEnvCfg):
     terminations: RoughTerminationsCfg = RoughTerminationsCfg()
     events: EventCfg = EventCfg()
     curriculum: RoughCurriculumsCfg = RoughCurriculumsCfg()
-
-    def enable_patr(self):
-        from locolab.tasks.manager_based.locomotion.velocity.mdp import terrain_levels_patr
-
-        self.curriculum.terrain_levels.func = terrain_levels_patr
 
     def __post_init__(self):
         """Post initialization."""
@@ -161,9 +155,6 @@ class Go2RoughEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.height_scanner.update_period = self.decimation * self.sim.dt
         # for foot in ("FL_foot", "FR_foot", "RL_foot", "RR_foot"):
         #     getattr(self.scene, f"{foot}_height_scanner").update_period = self.decimation * self.sim.dt
-
-        # log terrain levels by each terrain type
-        self.curriculum.terrain_levels.params["log_by_terrain_type"] = True
 
 
 @configclass

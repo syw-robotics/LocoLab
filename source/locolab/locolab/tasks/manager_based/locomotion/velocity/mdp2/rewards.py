@@ -1,9 +1,21 @@
-"""Per-world locomotion terms for computations specific to LocoLab."""
+"""Warp rewards for locomotion tasks."""
 
 import warp as wp
 from isaaclab_experimental import mdp2
+from isaaclab_experimental.mdp2 import mdp as native
+
+from locolab.utils.mdp2.conversion import _ids
+from locolab.utils.mdp2.mdp.rewards import NATIVE_REWARDS
+from locolab.utils.mdp2.registry import _TERMS, warp_for
+
+from ..mdp import rewards
+
+# These manager rewards use the same units, frames and reductions as Isaac Lab.
+for name in NATIVE_REWARDS:
+    _TERMS[getattr(rewards, name)] = getattr(native, name)
 
 
+@warp_for(rewards.joint_power_l1)
 @wp.func
 def joint_power_l1(
     world: int,
@@ -18,20 +30,7 @@ def joint_power_l1(
     return total
 
 
-@wp.func
-def applied_torque_limits(
-    world: int,
-    applied_effort: wp.array2d(dtype=float),
-    computed_effort: wp.array2d(dtype=float),
-    joint_ids: wp.array(dtype=int),
-):
-    total = float(0)
-    for k in range(joint_ids.shape[0]):
-        j = joint_ids[k]
-        total += wp.abs(applied_effort[world, j] - computed_effort[world, j])
-    return total
-
-
+@warp_for(rewards.joint_deviation_l2)
 @wp.func
 def joint_deviation_l2(
     world: int,
@@ -47,6 +46,7 @@ def joint_deviation_l2(
     return total
 
 
+@warp_for(rewards.stand_still)
 @wp.func
 def stand_still(
     world: int,
@@ -60,6 +60,7 @@ def stand_still(
     return wp.sqrt(joint_deviation_l2(world, joint_pos, default_joint_pos, joint_ids))
 
 
+@warp_for(rewards.feet_air_time)
 @wp.func
 def feet_air_time(
     world: int,
@@ -80,6 +81,7 @@ def feet_air_time(
     return total
 
 
+@warp_for(rewards.feet_soft_landing)
 @wp.func
 def feet_soft_landing(
     world: int,
@@ -98,6 +100,7 @@ def feet_soft_landing(
     return total
 
 
+@warp_for(rewards.feet_clearance_flat)
 @wp.func
 def feet_clearance_flat(
     world: int,
@@ -125,6 +128,7 @@ def _contact(world: int, history: wp.array3d(dtype=wp.vec3), body: int, threshol
     return False
 
 
+@warp_for(rewards.feet_slide)
 @wp.func
 def feet_slide(
     world: int,
@@ -141,6 +145,7 @@ def feet_slide(
     return total
 
 
+@warp_for(rewards.undesired_contacts)
 @wp.func
 def undesired_contacts(
     world: int, net_forces_w_history: wp.array3d(dtype=wp.vec3), sensor_ids: wp.array(dtype=int), threshold: float
@@ -150,16 +155,6 @@ def undesired_contacts(
         if _contact(world, net_forces_w_history, sensor_ids[k], threshold):
             total += 1.0
     return total
-
-
-@wp.func
-def illegal_contact(
-    world: int, net_forces_w_history: wp.array3d(dtype=wp.vec3), sensor_ids: wp.array(dtype=int), threshold: float
-):
-    for k in range(sensor_ids.shape[0]):  # noqa: SIM110 - Warp kernels require an explicit loop.
-        if _contact(world, net_forces_w_history, sensor_ids[k], threshold):
-            return True
-    return False
 
 
 @wp.func
@@ -178,39 +173,10 @@ def _smoothness(
     return wp.where(length[world] < 3, 0.0, total)
 
 
-action_smoothness = mdp2.Term(warp=_smoothness, state={"older": mdp2.State(("worlds", "actions"))})
+_TERMS[rewards.action_smoothness_l2] = mdp2.Term(warp=_smoothness, state={"older": mdp2.State(("worlds", "actions"))})
 
 
-@wp.kernel
-def _filter_contacts(history: wp.array4d(dtype=wp.vec3), threshold: float, hits: wp.array2d(dtype=int)):
-    world, h, body, other = wp.tid()
-    if wp.length(history[world, h, body, other]) > threshold:
-        wp.atomic_max(hits, world, h, 1)
-
-
-@wp.kernel
-def _count_contacts(hits: wp.array2d(dtype=int), out: wp.array(dtype=float)):
-    world = wp.tid()
-    for h in range(hits.shape[1]):
-        out[world] += float(hits[world, h])
-
-
-def self_collision(env, cfg):
-    sensors = [env.scene[name] for name in cfg.params["sensor_names"]]
-    histories = [s.data.normal_force_matrix_w_history for s in sensors]
-    buffers = [(h.warp, wp.zeros(h.shape[:2], dtype=int, device=env.device)) for h in histories if h is not None]
-    threshold = cfg.params.get("force_threshold", 10.0)
-
-    def compute(out):
-        out.zero_()
-        for history, hits in buffers:
-            hits.zero_()
-            wp.launch(_filter_contacts, history.shape, [history, threshold, hits], device=env.device)
-            wp.launch(_count_contacts, env.num_envs, [hits, out], device=env.device)
-
-    return mdp2.Term(warp=compute)
-
-
+@warp_for(rewards.track_planar_velocity)
 @wp.func
 def track_planar_velocity(
     world: int,
@@ -227,31 +193,34 @@ def track_planar_velocity(
     return 0.4 / (1.0 + (x / scale) * (x / scale)) + 0.6 * wp.exp(-y / scale) - 1.8 * drift
 
 
+@warp_for(rewards.wheel_contact_pattern)
 @wp.func
 def wheel_contact_pattern(
     world: int,
     command: wp.array2d(dtype=float),
     current_contact_time: wp.array2d(dtype=float),
     current_air_time: wp.array2d(dtype=float),
-    last_air_time: wp.array2d(dtype=float),
     sensor_ids: wp.array(dtype=int),
-    contact_window: float,
 ):
-    demand = wp.min((wp.abs(command[world, 1]) + 0.20 * wp.abs(command[world, 2])) / 0.30, 1.0)
-    steps, swing, airborne = float(0), float(0), float(0)
-    for k in range(sensor_ids.shape[0]):
+    demand = wp.min((wp.abs(command[world, 1]) + 0.20 * wp.abs(command[world, 2])) / 0.10, 1.0)
+    shortest, longest, airborne = 0.28, 0.0, 0.0
+    stance = wp.vec4i()
+    for k in range(4):
         j = sensor_ids[k]
         contact = current_contact_time[world, j]
-        if contact > 0.0 and contact < contact_window:
-            steps += wp.clamp(last_air_time[world, j] - 0.07, 0.0, 0.17)
         air = current_air_time[world, j]
+        stance[k] = int(contact > 0.0)
+        shortest = wp.min(shortest, air + contact)
+        longest = wp.max(longest, air + contact)
         if air > 0.04:
             airborne += 1.0
-        swing += wp.min(air / 0.07, 1.0) * wp.clamp((0.28 - air) / 0.10, 0.0, 1.0)
-    stepping = steps + 0.10 * (swing - wp.max(airborne - 2.0, 0.0))
-    return demand * stepping - 0.025 * (1.0 - demand) * airborne
+    fr, fl, rr, rl = stance[0], stance[1], stance[2], stance[3]
+    diagonal = fr == rl and fl == rr and fr != fl
+    trot = wp.min(shortest / 0.07, 1.0) * wp.clamp((0.28 - longest) / 0.10, 0.0, 1.0) if diagonal else 0.0
+    return demand * trot - 0.10 * (1.0 - demand) * airborne
 
 
+@warp_for(rewards.wheel_lateral_slip)
 @wp.func
 def wheel_lateral_slip(
     world: int,
@@ -272,6 +241,7 @@ def wheel_lateral_slip(
     return total
 
 
+@warp_for(rewards.feet_standing_contact)
 @wp.func
 def feet_standing_contact(
     world: int,
@@ -287,6 +257,7 @@ def feet_standing_contact(
     return total
 
 
+@warp_for(rewards.feet_flight)
 @wp.func
 def feet_flight(world: int, current_contact_time: wp.array2d(dtype=float), sensor_ids: wp.array(dtype=int)):
     for k in range(sensor_ids.shape[0]):
@@ -295,6 +266,7 @@ def feet_flight(world: int, current_contact_time: wp.array2d(dtype=float), senso
     return 1.0
 
 
+@warp_for(rewards.feet_stumble)
 @wp.func
 def feet_stumble(world: int, net_forces_w: wp.array2d(dtype=wp.vec3), sensor_ids: wp.array(dtype=int)):
     for k in range(sensor_ids.shape[0]):
@@ -304,6 +276,7 @@ def feet_stumble(world: int, net_forces_w: wp.array2d(dtype=wp.vec3), sensor_ids
     return 0.0
 
 
+@warp_for(rewards.feet_air_time_variance)
 @wp.func
 def feet_air_time_variance(
     world: int,
@@ -323,6 +296,7 @@ def feet_air_time_variance(
     return (m2[0] + m2[1]) / float(n - 1)
 
 
+@warp_for(rewards.feet_short_swing)
 @wp.func
 def feet_short_swing(
     world: int,
@@ -346,6 +320,14 @@ def feet_short_swing(
     return total * wp.min(scale, 1.0)
 
 
+def _gait_params(env, cfg):
+    params = {"dt": env.step_dt, "phase_offsets": wp.from_torch(cfg.func._phase_offsets.flatten())}
+    if cfg.params.get("command_name") is None:
+        params["standing"] = wp.empty(0, dtype=bool, device=env.device)
+    return params
+
+
+@warp_for(rewards.feet_gait, bind_cfg=_gait_params)
 @wp.func
 def feet_gait(
     world: int,
@@ -368,10 +350,9 @@ def feet_gait(
     return float(sensor_ids.shape[0])
 
 
+@warp_for(rewards.body_lin_vel_z_w_l2)
 @wp.func
-def body_lin_vel_z_w_l2(
-    world: int, body_com_vel_w: wp.array2d(dtype=wp.spatial_vector), body_ids: wp.array(dtype=int)
-):
+def body_lin_vel_z_w_l2(world: int, body_com_vel_w: wp.array2d(dtype=wp.spatial_vector), body_ids: wp.array(dtype=int)):
     total = float(0)
     for k in range(body_ids.shape[0]):
         v = body_com_vel_w[world, body_ids[k]]
@@ -379,6 +360,7 @@ def body_lin_vel_z_w_l2(
     return total
 
 
+@warp_for(rewards.body_ang_vel_xy_w_l2)
 @wp.func
 def body_ang_vel_xy_w_l2(
     world: int, body_com_vel_w: wp.array2d(dtype=wp.spatial_vector), body_ids: wp.array(dtype=int)
@@ -390,6 +372,18 @@ def body_ang_vel_xy_w_l2(
     return total
 
 
+def _orientation_params(env, params):
+    sensor = params.get("sensor_cfg")
+    if sensor:
+        contacts = env.scene[sensor.name].data.current_contact_time.warp
+        contact_ids = _ids(env.scene[sensor.name], sensor, "body", env.device)
+    else:
+        contacts = wp.empty((0, 0), dtype=float, device=env.device)
+        contact_ids = wp.empty(0, dtype=int, device=env.device)
+    return {"contacts": contacts, "contact_ids": contact_ids}
+
+
+@warp_for(rewards.body_flat_orientation_l2, bind=_orientation_params)
 @wp.func
 def body_flat_orientation_l2(
     world: int,
@@ -406,24 +400,3 @@ def body_flat_orientation_l2(
             g = wp.quat_rotate_inv(q, wp.normalize(gravity_w[world]))
             total += g[0] * g[0] + g[1] * g[1]
     return total
-
-
-@wp.func
-def terrain_out_of_bounds(world: int, root_link_pose_w: wp.array(dtype=wp.transform), x_limit: float, y_limit: float):
-    pos = wp.transform_get_translation(root_link_pose_w[world])
-    return wp.abs(pos[0]) > x_limit or wp.abs(pos[1]) > y_limit
-
-
-@wp.func
-def scanned_height(
-    world: int,
-    root_link_pose_w: wp.array(dtype=wp.transform),
-    rays: wp.array2d(dtype=wp.vec3),
-    indices: wp.array(dtype=int),
-    target_height: float,
-):
-    total = float(0)
-    for k in range(indices.shape[0]):
-        total += wp.clamp(rays[world, indices[k]][2], -10.0, 10.0)
-    error = wp.transform_get_translation(root_link_pose_w[world])[2] - (target_height + total / float(indices.shape[0]))
-    return error * error

@@ -2,7 +2,7 @@
 # All rights reserved.
 # Modifications are licensed under BSD-3-Clause.
 
-"""NablaEngine forward dynamics for LocoLab's flat locomotion tasks."""
+"""NablaEngine flat-ground solver for Newton."""
 
 import json
 from functools import lru_cache
@@ -16,6 +16,27 @@ from newton.solvers import SolverBase
 from isaaclab.utils.math import quat_apply, quat_apply_inverse
 
 from isaaclab_newton.physics import NewtonSolver
+
+
+def prepare_terrain(task, env_cfg):
+    """Nabla uses a compiled plane for both Torch and MDP2."""
+    from locolab.utils.terrains.locolab_terrains import HfFlatRoughTerrainCfg
+
+    terrain = env_cfg.scene.terrain
+    if terrain.terrain_type == "plane":
+        return
+    # Only the standard Flat tasks' noisy ground may be replaced by the compiled plane.
+    generator = terrain.terrain_generator
+    if (
+        terrain.terrain_type != "generator"
+        or generator is None
+        or set(generator.sub_terrains) != {"flat_rough"}
+        or not isinstance(generator.sub_terrains["flat_rough"], HfFlatRoughTerrainCfg)
+    ):
+        raise ValueError(f"newton_nabla does not support rough terrain for {task}. Use newton_mjwarp.")
+    print("[Nabla] Using a plane in place of the generated flat terrain.", flush=True)
+    terrain.terrain_type = "plane"
+    terrain.terrain_generator = None
 
 
 @lru_cache

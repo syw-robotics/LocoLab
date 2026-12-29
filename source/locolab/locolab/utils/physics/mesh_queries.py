@@ -121,11 +121,11 @@ def install_mesh_queries(backend):
         return
     if not np.isin(kinds, [GeoType.MESH, GeoType.SPHERE, GeoType.BOX, GeoType.CAPSULE, GeoType.CYLINDER]).all():
         return
-    prune_triangles = (
-        narrow.reduce_contacts
-        and not narrow.speculative
-        and bool(np.isin(kinds, [GeoType.SPHERE, GeoType.CAPSULE, GeoType.CYLINDER]).any())
+    prune_triangles = narrow.reduce_contacts and bool(
+        np.isin(kinds, [GeoType.SPHERE, GeoType.CAPSULE, GeoType.CYLINDER]).any()
     )
+    # Only the regular reducer selects spatial extremes before testing the contact gap.
+    pad_for_reduction = prune_triangles and not narrow.speculative
 
     @wp.func
     def triangle_is_separated(
@@ -220,8 +220,7 @@ def install_mesh_queries(backend):
             lo, hi, center = _compute_mesh_vs_convex_query_aabb(
                 mesh, shape, mesh_pose, pose, types, data, sources, threshold, interior[shape]
             )
-            if wp.static(prune_triangles) and types[shape] != GeoType.SPHERE:
-                # Newton selects spatial extremes before checking the final contact gap.
+            if wp.static(pad_for_reduction) and types[shape] != GeoType.SPHERE:
                 threshold = wp.max(threshold, wp.static(BETA_THRESHOLD) * wp.length(upper[mesh] - lower[mesh]))
             query = wp.mesh_query_aabb(mesh_id, lo, hi)
             face = int(0)
@@ -235,13 +234,27 @@ def install_mesh_queries(backend):
                 if index < triangles.shape[0]:
                     triangles[index] = wp.vec3i(mesh, shape, face)
 
+    narrow._midphase_narrow_kernel = query_mesh_pairs
+    if prune_triangles:
+        _schedule_terrain_queries(backend, meshes[0], kinds, triangle_is_separated)
+
+
+def _schedule_terrain_queries(backend, mesh, kinds, triangle_is_separated):
+    """Size the GJK launch for feet and wheels and use a terrain grid for large batches."""
+    from newton._src.geometry.collision_core import _compute_mesh_vs_convex_query_aabb
+    from newton._src.geometry.contact_reduction_global import BETA_THRESHOLD
+
+    model, pipeline = backend.model, backend.collision_pipeline
+    narrow = pipeline.narrow_phase
+    pad_for_reduction = not narrow.speculative
+
     @wp.kernel(enable_backward=False, module="unique")
     def query_terrain(
         grid: _TerrainGrid,
+        gaps: wp.array[float],
         types: wp.array[int],
         transforms: wp.array[wp.transform],
         sources: wp.array[wp.uint64],
-        gaps: wp.array[float],
         data: wp.array[wp.vec4],
         interior: wp.array[wp.vec3],
         pairs: wp.array[wp.vec2i],
@@ -266,7 +279,7 @@ def install_mesh_queries(backend):
         lo, hi, center = _compute_mesh_vs_convex_query_aabb(
             mesh, shape, mesh_pose, pose, types, data, sources, threshold, interior[shape]
         )
-        if types[shape] != GeoType.SPHERE:
+        if wp.static(pad_for_reduction) and types[shape] != GeoType.SPHERE:
             threshold = wp.max(threshold, wp.static(BETA_THRESHOLD) * wp.length(upper[mesh] - lower[mesh]))
         first, last = _cell(lo, grid), _cell(hi, grid)
         for x in range(first[0], last[0] + 1):
@@ -294,16 +307,14 @@ def install_mesh_queries(backend):
                     if index < triangles.shape[0]:
                         triangles[index] = wp.vec3i(mesh, shape, face)
 
-    narrow._midphase_narrow_kernel = query_mesh_pairs
-    if prune_triangles:
-        # Go2 feet and Go2W wheels each overlap about five triangles during early training.
-        # Give long GJK/MPR queries separate lanes without changing BVH tiles or contact capacity.
-        threads = narrow.total_num_threads
-        feet = max(np.count_nonzero(kinds == GeoType.SPHERE), np.count_nonzero(kinds == GeoType.CYLINDER))
-        batches = math.ceil(6 * feet / threads)
-        narrow.total_num_threads = threads * min(4, max(1, batches))
+    # Go2 feet and Go2W wheels each overlap about five triangles during early training.
+    # Give long GJK/MPR queries separate lanes without changing BVH tiles or contact capacity.
+    threads = narrow.total_num_threads
+    feet = max(np.count_nonzero(kinds == GeoType.SPHERE), np.count_nonzero(kinds == GeoType.CYLINDER))
+    batches = math.ceil(6 * feet / threads)
+    narrow.total_num_threads = threads * min(4, max(1, batches))
 
-    if prune_triangles and GeoType.BOX in kinds and (GeoType.SPHERE in kinds or GeoType.CYLINDER in kinds):
+    if GeoType.BOX in kinds and (GeoType.SPHERE in kinds or GeoType.CYLINDER in kinds):
         # Newton clears this scene's reducer between mesh traversal and triangle contact generation.
         reducer = narrow.global_contact_reducer
         clear_active = reducer.clear_active
@@ -311,21 +322,21 @@ def install_mesh_queries(backend):
         wheels = GeoType.CYLINDER in kinds and GeoType.SPHERE not in kinds
         width = 1024 if wheels else 256
         blocks = max(1, narrow.total_num_threads // width)
-        inputs = [backend.model.shape_type, narrow.triangle_pairs, narrow.triangle_pairs_count, blocks]
+        inputs = [model.shape_type, narrow.triangle_pairs, narrow.triangle_pairs_count, blocks]
 
-        model = backend.model
-        grid = _terrain_grid(model, meshes[0])
+        launch = getattr(narrow, "_launch_custom_write", None)
+        can_bind_gap = launch is not None and launch == getattr(narrow, "_launch_with_prepared_counters", None)
+        grid = _terrain_grid(model, mesh) if not narrow.speculative or can_bind_gap else None
         if grid is not None:
             # The wide launch still handles small batches. Replace only the many-pair traversal.
             narrow._midphase_narrow_kernel = None
             if wheels and getattr(narrow, "mesh_triangle_block_dim", None) == 32:
                 narrow.mesh_triangle_block_dim = 128
+            gaps = model.shape_gap
             terrain_inputs = [
-                grid,
                 model.shape_type,
                 pipeline.geom_transform,
                 model.shape_source_ptr,
-                model.shape_gap,
                 pipeline.geom_data,
                 model._shape_interior_point,
                 narrow.shape_pairs_mesh,
@@ -336,6 +347,14 @@ def install_mesh_queries(backend):
                 narrow.triangle_pairs,
                 narrow.triangle_pairs_count,
             ]
+            if narrow.speculative:
+                # Newton passes velocity-expanded gaps for prediction, but base gaps at dt=0.
+                def launch_with_gap(**kwargs):
+                    nonlocal gaps
+                    gaps = kwargs["shape_gap"]
+                    return launch(**kwargs)
+
+                narrow._launch_with_prepared_counters = narrow._launch_custom_write = launch_with_gap
 
         def clear_and_group():
             clear_active()
@@ -345,7 +364,7 @@ def install_mesh_queries(backend):
                     query_terrain,
                     dim=(len(kinds), 8),
                     block_dim=128,
-                    inputs=terrain_inputs,
+                    inputs=[grid, gaps, *terrain_inputs],
                     device=reducer.device,
                     record_tape=False,
                 )

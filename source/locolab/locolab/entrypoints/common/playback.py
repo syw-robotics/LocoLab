@@ -7,7 +7,7 @@ from isaaclab_rl.entrypoints import common
 
 from isaaclab_tasks.utils.hydra import resolve_task_config
 
-from locolab.utils.mdp2.backend import apply_mdp_backend, is_native_mdp2
+from locolab.utils.mdp2.backend import apply_mdp_backend, is_mdp2_cfg
 from locolab.utils.startup import apply_motion_file_override, prepend_motion_file_hydra_override
 
 
@@ -35,7 +35,7 @@ def resolve_play_config(args, hydra_args):
     apply_mdp_backend(cfg, args.mdp_backend)
     if args.evaluate and hasattr(cfg, "episode_length_s"):
         _check_episode_limit(cfg.episode_length_s / (cfg.sim.dt * cfg.decimation))
-    if is_native_mdp2(cfg):
+    if is_mdp2_cfg(cfg):
         if not args.train_env_cfg and isinstance(cfg.task.worlds, dict):
             cfg.scene.num_envs = sum(cfg.task.worlds.values())
     common.apply_env_overrides(args, cfg)
